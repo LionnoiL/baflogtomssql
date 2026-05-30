@@ -1,18 +1,53 @@
 package ua.haponov.services;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import ua.haponov.dto.*;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DictionaryService {
 
     private final JdbcTemplate jdbcTemplate;
+    private final List<Integer> infoBaseEventIds = new CopyOnWriteArrayList<>();
+    private final List<Integer> sessionEventIds = new CopyOnWriteArrayList<>();
+
+    public void refreshEventCache() {
+        List<Integer> ids = jdbcTemplate.queryForList(
+                "SELECT event_id FROM EventNames WHERE event_code LIKE '%InfoBase%'",
+                Integer.class
+        );
+        infoBaseEventIds.clear();
+        infoBaseEventIds.addAll(ids);
+
+        ids = jdbcTemplate.queryForList(
+                "SELECT event_id FROM EventNames WHERE event_code LIKE '%Session%'",
+                Integer.class
+        );
+        sessionEventIds.clear();
+        sessionEventIds.addAll(ids);
+    }
+
+    public List<Integer> getInfoBaseEventIds() {
+        if (infoBaseEventIds.isEmpty()) {
+            refreshEventCache();
+        }
+        return infoBaseEventIds;
+    }
+
+    public List<Integer> getSessionEventIds() {
+        if (sessionEventIds.isEmpty()) {
+            refreshEventCache();
+        }
+        return sessionEventIds;
+    }
 
     public List<User> getUsers() {
         return jdbcTemplate.query(

@@ -1,21 +1,37 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org" lang="ru">
+<html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title th:text="#{page.title}">Просмотр логов</title>
+    <link rel="icon" type="image/png" th:href="@{/favicon.png}">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <style>
         body, html {
             height: 100%;
             overflow: hidden;
+            font-size: 14px;
+        }
+
+        .header-container {
+            display: flex;
+            align-items: center;
+            justify-content: flex-start;
+            padding: 10px 0;
+            background-color: white;
+            border-bottom: 1px solid #dee2e6;
+        }
+
+        .header-logo {
+            height: 40px;
+            margin-right: 15px;
         }
 
         h1 {
             text-align: center;
-            margin-top: 10px;
             font-size: 24px;
             color: #333;
+            margin-bottom: 0;
         }
 
         .wrapper {
@@ -67,6 +83,20 @@
             flex-grow: 1;
             overflow-y: auto;
             border-top: 1px solid #dee2e6;
+        }
+
+        .report-table-wrapper {
+            max-height: calc(100vh - 250px);
+            overflow-y: auto;
+            border: 1px solid #dee2e6;
+        }
+
+        .report-table-wrapper thead th {
+            position: sticky;
+            top: 0;
+            background-color: #f8f9fa;
+            z-index: 10;
+            box-shadow: 0 1px 0 rgba(0, 0, 0, 0.1);
         }
 
         table {
@@ -168,6 +198,11 @@
             flex-direction: row;
         }
 
+        #options.active.show, #reports.active.show {
+            flex-direction: column;
+            overflow-y: auto;
+        }
+
         #sidebar, #content {
             height: 100%;
         }
@@ -214,7 +249,11 @@
 
 <div class="wrapper d-flex flex-column">
 
-    <h1 th:text="#{page.header}">Анализ журнала регистрации</h1>
+    <div class="header-container">
+        <img th:src="@{/logo.png}" alt="Logo" class="header-logo">
+        <h1 th:text="#{page.header}">Анализ журнала регистрации</h1>
+    </div>
+
     <ul class="nav nav-tabs" id="myTab" role="tablist">
         <li class="nav-item" role="presentation">
             <button class="nav-link active" id="log-tab" data-bs-toggle="tab" data-bs-target="#log" type="button"
@@ -412,7 +451,8 @@
 
                             <div class="col-auto">
                                 <nav aria-label="Page navigation">
-                                    <ul class="pagination pagination-sm mb-0 justify-content-center" th:if="${totalPages > 0}">
+                                    <ul class="pagination pagination-sm mb-0 justify-content-center"
+                                        th:if="${totalPages > 0}">
 
                                         <li class="page-item" th:classappend="${currentPage == 0} ? 'disabled'">
                                             <a class="page-link" href="#" th:onclick="'changePage(0)'"
@@ -434,14 +474,17 @@
                                                th:onclick="'changePage(' + ${i} + ')'">1</a>
                                         </li>
 
-                                        <li class="page-item" th:classappend="${currentPage >= totalPages - 1} ? 'disabled'">
+                                        <li class="page-item"
+                                            th:classappend="${currentPage >= totalPages - 1} ? 'disabled'">
                                             <a class="page-link" href="#"
                                                th:onclick="'changePage(' + (${currentPage} + 1) + ')'"
                                                th:text="#{pagination.forward}">Вперед</a>
                                         </li>
 
-                                        <li class="page-item" th:classappend="${currentPage >= totalPages - 1} ? 'disabled'">
-                                            <a class="page-link" href="#" th:onclick="'changePage(' + (${totalPages} - 1) + ')'"
+                                        <li class="page-item"
+                                            th:classappend="${currentPage >= totalPages - 1} ? 'disabled'">
+                                            <a class="page-link" href="#"
+                                               th:onclick="'changePage(' + (${totalPages} - 1) + ')'"
                                                th:title="#{pagination.end}">&raquo;</a>
                                         </li>
 
@@ -450,7 +493,6 @@
                             </div>
 
                         </div>
-
 
 
                     </header>
@@ -497,83 +539,210 @@
 
         <div class="tab-pane fade flex-column" id="options" role="tabpanel" aria-labelledby="options-tab">
 
-            <div class="p-4 w-100">
+            <form id="settingsForm">
 
-                <div class="row mb-3">
-                    <label class="col-sm-1 col-form-label" th:text="#{options.language}">Язык интерфейса</label>
-                    <div class="col-sm-11">
-                        <div class="btn-group" role="group" aria-label="Language switcher">
-                            <a th:href="@{/logs(lang='uk')}"
-                               class="btn"
-                               th:classappend="${#locale.language == 'uk'} ? 'btn-primary' : 'btn-outline-primary'"
-                               th:text="#{options.lang.uk}">Украинский</a>
-                            <a th:href="@{/logs(lang='ru')}"
-                               class="btn"
-                               th:classappend="${#locale.language == 'ru'} ? 'btn-primary' : 'btn-outline-primary'"
-                               th:text="#{options.lang.ru}">Русский</a>
-                        </div>
-                    </div>
-                </div>
+                <div class="p-4 row">
 
+                    <div class="col-md-6">
 
-                <div class="row mb-3">
+                        <div class="row mb-3">
 
-                    <form id="settingsForm">
+                            <h4 th:text="#{options.language}">Язык интерфейса</h4>
 
-                        <h4 th:text="#{options.cleanup.headerSQlite}">Очистка базы данных</h4>
-                        <div class="mb-3 form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="cleanupSQLiteEnabled">
-                            <label class="form-check-label" for="cleanupSQLiteEnabled" th:text="#{options.cleanup.enabledSQLite}">Включить
-                                удаление записей из журнала регистрации после переноса</label>
-                        </div>
-
-
-                        <h4 th:text="#{options.cleanup.header}">Очистка базы данных</h4>
-
-                        <div class="mb-3 form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="cleanupEnabled">
-                            <label class="form-check-label" for="cleanupEnabled" th:text="#{options.cleanup.enabled}">Включить
-                                автоматическую
-                                очистку</label>
-                        </div>
-
-                        <div class="mb-3">
-                            <label for="cleanupDays" class="form-label" th:text="#{options.cleanup.days}">Удалять записи
-                                старше (дней):</label>
-                            <input type="number" class="form-control" id="cleanupDays" min="1" max="3650">
-                        </div>
-
-                        <div class="mb-3">
-                            <label for="excludedEventIds" class="form-label" th:text="#{options.cleanup.excluded}">ID событий для исключения (через запятую):</label>
-                            <div class="input-group">
-                                <input type="text" class="form-control" id="excludedEventIds"
-                                       th:placeholder="#{options.cleanup.excluded.placeholder}">
-                                <button class="btn btn-outline-secondary dropdown-toggle" type="button" 
-                                        data-bs-toggle="dropdown" aria-expanded="false" 
-                                        id="eventsDropdownBtn" th:text="#{options.cleanup.select_events}"> Выбрать...
-                                </button>
-                                <ul class="dropdown-menu dropdown-menu-end" id="eventsDropdownMenu" 
-                                    style="max-height: 300px; overflow-y: auto;">
-                                    <li><span class="dropdown-item-text text-muted" th:text="#{options.loading}">Загрузка...</span></li>
-                                </ul>
+                            <div class="col-sm-11">
+                                <div class="btn-group" role="group" aria-label="Language switcher">
+                                    <a th:href="@{/logs(lang='uk')}"
+                                       class="btn"
+                                       th:classappend="${#locale.language == 'uk'} ? 'btn-primary' : 'btn-outline-primary'"
+                                       th:text="#{options.lang.uk}">Украинский</a>
+                                    <a th:href="@{/logs(lang='ru')}"
+                                       class="btn"
+                                       th:classappend="${#locale.language == 'ru'} ? 'btn-primary' : 'btn-outline-primary'"
+                                       th:text="#{options.lang.ru}">Русский</a>
+                                </div>
                             </div>
-                            <div class="form-text" th:text="#{options.cleanup.excluded.help}">Записи с этими типами событий не будут удаляться при очистке.</div>
                         </div>
 
 
-                        <button type="button" class="btn btn-success" data-bs-toggle="modal"
-                                data-bs-target="#confirmSaveModal" th:text="#{options.cleanup.save}">Сохранить настройки
-                        </button>
-                    </form>
+                        <div class="row mb-3">
+
+
+                            <h4 th:text="#{options.cleanup.headerSQlite}">Очистка базы данных</h4>
+                            <div class="mb-3 form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="cleanupSQLiteEnabled">
+                                <label class="form-check-label" for="cleanupSQLiteEnabled"
+                                       th:text="#{options.cleanup.enabledSQLite}">Включить
+                                    удаление записей из журнала регистрации после переноса</label>
+                            </div>
+
+
+                            <h4 th:text="#{options.cleanup.header}">Очистка базы данных</h4>
+
+                            <div class="mb-3 form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="cleanupEnabled">
+                                <label class="form-check-label" for="cleanupEnabled"
+                                       th:text="#{options.cleanup.enabled}">Включить
+                                    автоматическую
+                                    очистку</label>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="cleanupDays" class="form-label" th:text="#{options.cleanup.days}">Удалять
+                                    записи
+                                    старше (дней):</label>
+                                <input type="number" class="form-control" id="cleanupDays" min="1" max="3650">
+                            </div>
+
+
+                            <div class="mb-3">
+                                <label for="excludedEventIds" class="form-label" th:text="#{options.cleanup.excluded}">ID
+                                    событий для исключения (через запятую):</label>
+                                <div class="input-group">
+                                    <input type="text" class="form-control" id="excludedEventIds"
+                                           th:placeholder="#{options.cleanup.excluded.placeholder}">
+                                    <button class="btn btn-outline-secondary dropdown-toggle" type="button"
+                                            data-bs-toggle="dropdown" aria-expanded="false"
+                                            id="eventsDropdownBtn" th:text="#{options.cleanup.select_events}">
+                                        Выбрать...
+                                    </button>
+                                    <ul class="dropdown-menu dropdown-menu-end" id="eventsDropdownMenu"
+                                        style="max-height: 300px; overflow-y: auto;">
+                                        <li><span class="dropdown-item-text text-muted" th:text="#{options.loading}">Загрузка...</span>
+                                        </li>
+                                    </ul>
+                                </div>
+                                <div class="form-text" th:text="#{options.cleanup.excluded.help}">Записи с этими типами
+                                    событий не будут удаляться при очистке.
+                                </div>
+                            </div>
+
+
+                            <button type="button" class="btn btn-success" data-bs-toggle="modal"
+                                    data-bs-target="#confirmSaveModal" th:text="#{options.cleanup.save}"
+                                    style="max-width: 200px;">Сохранить
+                                настройки
+                            </button>
+
+                        </div>
+
+
+                    </div>
+
+                    <div class="col-md-6">
+
+                        <h4 th:text="#{options.weekends.title}">Вихідні дні та нічний час</h4>
+
+                        <div class="mb-3">
+                            <label class="form-label" th:text="#{options.weekends.days}">Вихідні дні:</label>
+                            <div class="d-flex flex-wrap gap-2">
+                                <div class="form-check form-check-inline" th:each="day : ${ {1, 2, 3, 4, 5, 6, 7} }">
+                                    <input class="form-check-input weekend-day" type="checkbox" th:value="${day}"
+                                           th:id="'day-' + ${day}">
+                                    <label class="form-check-label" th:for="'day-' + ${day}"
+                                           th:text="${#messages.msg('day.' + day)}">Пн</label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label for="nightStartTime" class="form-label" th:text="#{options.night.start}">Початок
+                                    нічного часу:</label>
+                                <input type="time" class="form-control" id="nightStartTime" step="1">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label for="nightEndTime" class="form-label" th:text="#{options.night.end}">Кінець
+                                    нічного часу:</label>
+                                <input type="time" class="form-control" id="nightEndTime" step="1">
+                            </div>
+                        </div>
+
+                    </div>
+
                 </div>
 
-
-            </div>
-
+            </form>
 
         </div>
 
         <div class="tab-pane fade" id="reports" role="tabpanel" aria-labelledby="reports-tab">
+            <div class="container-fluid">
+                <div class="row mt-3">
+
+                    <div class="col-md-2">
+                        <div class="list-group" id="reportsList">
+                            <div class="list-group-item list-group-item-secondary" th:text="#{reports.cat.tech}">1.
+                                Технічний моніторинг
+                            </div>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="top-errors" th:text="#{reports.type.top-errors}">Топ помилок та
+                                попереджень
+                            </button>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="integrations" th:text="#{reports.type.integrations}">Моніторинг
+                                інтеграцій
+                            </button>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="load-graph" th:text="#{reports.type.load-graph}">Графік навантаження
+                            </button>
+
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="intra-diurnal-activity" th:text="#{reports.type.intra_diurnal}">
+                                Активність за днями
+                            </button>
+
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="activity_matrix" th:text="#{reports.type.activity_matrix}">Матриця
+                            </button>
+
+                            <div class="list-group-item list-group-item-secondary mt-2"
+                                 th:text="#{reports.cat.business}">2. Бізнес-аудит
+                            </div>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="user-activity" th:text="#{reports.type.user-activity}">Активність
+                                користувачів
+                            </button>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="object-history" th:text="#{reports.type.object-history}">Історія
+                                об'єкта (CRUD)
+                            </button>
+
+                            <div class="list-group-item list-group-item-secondary mt-2"
+                                 th:text="#{reports.cat.security}">3. Безпека
+                            </div>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="current-users" th:text="#{reports.type.current-users}">Поточні
+                                користувачі
+                            </button>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="auth-audit" th:text="#{reports.type.auth-audit}">Аудит авторизацій
+                            </button>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="suspicious" th:text="#{reports.type.suspicious}">Підозріла активність
+                            </button>
+                            <button type="button" class="list-group-item list-group-item-action"
+                                    data-report="administrative-action" th:text="#{reports.type.administrativeAction}">
+                                Контроль адміністративних дій
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="col-md-10">
+                        <div id="reportHeader" class="card mb-3 d-none">
+                            <div class="card-header bg-light"><strong th:text="#{reports.header.settings}">Налаштування
+                                звіту</strong></div>
+                            <div class="card-body" id="reportFilters">
+                            </div>
+                        </div>
+
+                        <div id="reportResult">
+                            <div class="text-center text-muted mt-5">
+                                <h5 th:text="#{reports.placeholder}">Оберіть звіт зі списку зліва для перегляду</h5>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
 
         </div>
 
@@ -623,6 +792,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://unpkg.com/split.js/dist/split.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
 <script>
 
@@ -747,6 +917,15 @@
                 document.getElementById('cleanupEnabled').checked = data.cleanup_enabled === 'true';
                 document.getElementById('cleanupDays').value = data.cleanup_days || '365';
                 document.getElementById('excludedEventIds').value = data.cleanup_excluded_event_ids || '';
+
+                const weekends = (data.weekend_days || "").split(',').map(v => v.trim());
+                document.querySelectorAll('.weekend-day').forEach(cb => {
+                    cb.checked = weekends.includes(cb.value);
+                });
+
+                document.getElementById('nightStartTime').value = data.night_start_time || '23:00:00';
+                document.getElementById('nightEndTime').value = data.night_end_time || '06:00:00';
+
             });
 
 
@@ -785,11 +964,18 @@
     });
 
     function saveSettings() {
+        const selectedWeekends = Array.from(document.querySelectorAll('.weekend-day:checked'))
+            .map(cb => cb.value)
+            .join(',');
+
         const settings = [
             {key: 'cleanup_sqlite_enabled', value: document.getElementById('cleanupSQLiteEnabled').checked.toString()},
             {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()},
             {key: 'cleanup_days', value: document.getElementById('cleanupDays').value},
-            {key: 'cleanup_excluded_event_ids', value: document.getElementById('excludedEventIds').value}
+            {key: 'cleanup_excluded_event_ids', value: document.getElementById('excludedEventIds').value},
+            {key: 'weekend_days', value: selectedWeekends},
+            {key: 'night_start_time', value: document.getElementById('nightStartTime').value},
+            {key: 'night_end_time', value: document.getElementById('nightEndTime').value}
         ];
 
         const promises = settings.map(s =>
@@ -810,6 +996,96 @@
             values.push(id);
             input.value = values.join(', ');
         }
+    }
+
+    //REPORTS
+    document.querySelectorAll('#reportsList .list-group-item-action').forEach(button => {
+        button.addEventListener('click', function () {
+            document.querySelectorAll('#reportsList .list-group-item-action').forEach(b => b.classList.remove('active'));
+            this.classList.add('active');
+
+            const reportType = this.getAttribute('data-report');
+            loadReport(reportType);
+        });
+    });
+
+    function executeScripts(container) {
+        const scripts = container.querySelectorAll('script');
+        scripts.forEach(oldScript => {
+            const newScript = document.createElement('script');
+            Array.from(oldScript.attributes).forEach(attr => {
+                newScript.setAttribute(attr.name, attr.value);
+            });
+            newScript.appendChild(document.createTextNode(oldScript.innerHTML));
+            document.body.appendChild(newScript);
+            newScript.parentNode.removeChild(newScript);
+        });
+    }
+
+    function loadReport(type) {
+        const resultContainer = document.getElementById('reportResult');
+        const headerContainer = document.getElementById('reportHeader');
+        const filtersContainer = document.getElementById('reportFilters');
+
+        resultContainer.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"></div></div>';
+        filtersContainer.innerHTML = '';
+
+        fetch(`/reports/fragment/${type}`)
+            .then(response => response.text())
+            .then(html => {
+                const tempDiv = document.createElement('div');
+                tempDiv.innerHTML = html;
+
+                const filters = tempDiv.querySelector('#currentFilters');
+                if (filters) {
+                    filtersContainer.appendChild(filters);
+                    headerContainer.classList.remove('d-none');
+                } else {
+                    headerContainer.classList.add('d-none');
+                }
+
+                resultContainer.innerHTML = tempDiv.innerHTML;
+
+                executeScripts(tempDiv);
+
+            })
+            .catch(err => {
+                resultContainer.innerHTML = '<div class="alert alert-danger">Помилка завантаження звіту</div>';
+            });
+    }
+
+    function refreshReportData(type) {
+        const resultContainer = document.getElementById('reportResult');
+        const from = document.getElementById('filterFrom')?.value;
+        const to = document.getElementById('filterTo')?.value;
+
+        let url = `/reports/fragment/${type}`;
+        const params = new URLSearchParams();
+        if (from) params.append('from', from);
+        if (to) params.append('to', to);
+
+        if (params.toString()) {
+            url += '?' + params.toString();
+        }
+
+        resultContainer.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"></div></div>';
+
+        fetch(url)
+            .then(response => response.text())
+            .then(html => {
+                const tempDiv = document.createElement('div');
+                tempDiv.innerHTML = html;
+
+                const filters = tempDiv.querySelector('#currentFilters');
+                if (filters) filters.remove();
+
+                resultContainer.innerHTML = tempDiv.innerHTML;
+
+                executeScripts(tempDiv);
+            })
+            .catch(err => {
+                resultContainer.innerHTML = '<div class="alert alert-danger">Помилка оновлення даних</div>';
+            });
     }
 
 </script>
