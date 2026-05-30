@@ -175,6 +175,8 @@ public class LogMigrationService {
             syncComputers(sqliteConn, mssqlConn);
             syncEventNames(sqliteConn, mssqlConn);
 
+            mssqlConn.commit();
+
             dictionaryService.refreshEventCache();
 
             Map<Integer, String> metadataMap = getNameMap(mssqlConn, "Metadata", "metadata_id", "metadata_name");
