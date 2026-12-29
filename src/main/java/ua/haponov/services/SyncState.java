@@ -210,10 +210,13 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
         long start = 0;
         SourceLog.Row last = source.lastRow();
         if (last != null && last.rowId() <= lastSourceRowId) {
-            TargetRow target = targetRow(conn, last.rowId() + rowIdOffset);
-            if (target != null && target.session() == last.session()
-                    && target.transactionId() == last.transactionId()
-                    && sameSecond(LogMigrationService.convertTicks(last.date()), target.date())) {
+            // Последние строки могли быть пропущены по настройке, поэтому сравнивается ближайшая перенесенная
+            long nearest = nearestTargetRowId(conn, last.rowId() + rowIdOffset) - rowIdOffset;
+            SourceLog.Row row = nearest > 0 ? source.rowAt(nearest) : null;
+            TargetRow target = row == null ? null : targetRow(conn, nearest + rowIdOffset);
+            if (target != null && target.session() == row.session()
+                    && target.transactionId() == row.transactionId()
+                    && sameSecond(LogMigrationService.convertTicks(row.date()), target.date())) {
                 start = last.rowId();
             }
         }
@@ -223,6 +226,17 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
                 reason, lastSourceRowId, start, maxTarget);
         return new SyncState(start, maxTarget - start, source.ticksAt(start), source.maxTicksUpTo(start),
                 generation + 1, sourcePath);
+    }
+
+    private static long nearestTargetRowId(Connection conn, long rowId) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement(
+                "SELECT ISNULL(MAX(row_id), 0) FROM EventLogSync WHERE row_id <= ?")) {
+            stmt.setLong(1, rowId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     private record TargetRow(LocalDateTime date, int session, int transactionId) {

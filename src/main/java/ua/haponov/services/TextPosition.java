@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 /**
  * Точка продолжения для текстового журнала. Сохраняется в одной транзакции с пачкой записей.
@@ -27,6 +28,11 @@ record TextPosition(String journalId, String file, long offset, long lastStart, 
 
     TextPosition withAtEnd() {
         return new TextPosition(journalId, file, offset, lastStart, lastHash, lastDate, true, resyncDate);
+    }
+
+    boolean isSamePlace(TextPosition other) {
+        return journalId.equals(other.journalId) && file.equals(other.file) && offset == other.offset
+                && Objects.equals(lastHash, other.lastHash);
     }
 
     static TextPosition load(Connection conn) throws SQLException {

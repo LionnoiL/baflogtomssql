@@ -296,18 +296,22 @@ class McpServerTest extends MssqlTestBase {
     @Test
     void settingsAreShownForTheGivenBase() throws Exception {
         assertThat(settings("office")).isEqualTo(json.readTree("""
-                {"base": "office", "cleanupEnabled": false, "keepDays": 365, "excludedEvents": [],
+                {"base": "office", "cleanupEnabled": false, "keepDays": 365, "excludedEvents": [], "skippedEvents": [],
                  "journalFormat": "text", "deleteFromJournalAfterTransfer": null, "weekendDays": [],
                  "nightStart": "23:00:00", "nightEnd": "06:00:00"}"""));
 
         database("McpShop").update("""
                 INSERT INTO Settings (setting_key, setting_value) VALUES ('cleanup_enabled', 'true'), ('cleanup_days', '90'),
                     ('cleanup_excluded_event_ids', '1,77'), ('cleanup_sqlite_enabled', 'true'), ('weekend_days', '0,6,7,8'),
-                    ('night_start_time', '')""");
+                    ('night_start_time', ''),
+                    ('skipped_events', N'_$Session$_.Start' + CHAR(10) + N'_$Transaction$_.Begin' + CHAR(10) + N'Обмен, загрузка')""");
         assertThat(settings("shop")).isEqualTo(json.readTree("""
                 {"base": "shop", "cleanupEnabled": true, "keepDays": 90,
                  "excludedEvents": [{"id": 1, "name": "Сеанс. Начало", "code": "_$Session$_.Start"},
                                     {"id": 77, "name": null, "code": null}],
+                 "skippedEvents": [{"id": 1, "name": "Сеанс. Начало", "code": "_$Session$_.Start"},
+                                   {"id": null, "name": "Транзакция. Начало", "code": "_$Transaction$_.Begin"},
+                                   {"id": null, "name": null, "code": "Обмен, загрузка"}],
                  "journalFormat": "sqlite", "deleteFromJournalAfterTransfer": true, "weekendDays": ["суббота", "воскресенье"],
                  "nightStart": null, "nightEnd": null}"""));
         assertThat(settings("office").get("keepDays").asInt()).isEqualTo(365);

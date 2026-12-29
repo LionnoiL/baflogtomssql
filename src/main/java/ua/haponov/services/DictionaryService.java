@@ -11,6 +11,7 @@ import ua.haponov.dto.*;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
@@ -72,6 +73,28 @@ public class DictionaryService {
                 "SELECT event_id as id, event_code as code, event_human_name as name FROM EventNames ORDER BY name",
                 new BeanPropertyRowMapper<>(Event.class)
         );
+    }
+
+    /**
+     * События для выбора в настройках: из справочника базы и стандартные, чтобы выбрать их можно было до первой загрузки.
+     */
+    public List<Event> getKnownEvents() {
+        Map<String, Event> events = new TreeMap<>();
+        LogMigrationService.EVENT_NAME_MAP.forEach((code, name) -> events.put(code, event(null, code, name)));
+        for (Event event : getEventNames()) {
+            if (!event.getCode().startsWith(DictionarySync.UNKNOWN_EVENT)) {
+                events.put(event.getCode(), event);
+            }
+        }
+        return List.copyOf(events.values());
+    }
+
+    private static Event event(Integer id, String code, String name) {
+        Event event = new Event();
+        event.setId(id);
+        event.setCode(code);
+        event.setName(name);
+        return event;
     }
 
     public List<Computer> getComputers() {

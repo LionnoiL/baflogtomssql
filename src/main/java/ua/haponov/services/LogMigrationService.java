@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
@@ -209,8 +211,11 @@ public class LogMigrationService {
         DictionarySync dictionaries = new DictionarySync(source, mssqlConn,
                 state.generation() == 0 ? DictionarySync.Matching.CODE : DictionarySync.Matching.VALUE);
         dictionaries.sync();
+        EventFilter filter = new EventFilter();
+        filter.setEvents(settingsService.getSkippedEvents());
         if (text != null && text.lastDate() != null) {
-            state = skipTransferred(source, state, new TransferredEvents(text.lastDate(), mssqlConn), dictionaries, mssqlConn);
+            state = skipTransferred(source, state, new TransferredEvents(text.lastDate(), mssqlConn),
+                    filter, dictionaries, mssqlConn);
         }
         mssqlConn.commit();
         dictionaryService.refreshEventCache();
@@ -221,34 +226,69 @@ public class LogMigrationService {
         }
 
         long total = 0;
-        List<SourceLog.Row> rows;
-        do {
-            rows = source.readAfter(state.lastSourceRowId(), batchSize);
-            if (rows.isEmpty()) {
+        boolean finished = false;
+        while (!finished && !Thread.currentThread().isInterrupted()) {
+            long startTime = System.currentTimeMillis();
+            filter.setEvents(settingsService.getSkippedEvents());
+            long offset = state.rowIdOffset();
+            long firstId = 0;
+            long read = 0;
+            List<EventRow> events = new ArrayList<>();
+            Set<Integer> skippedCodes = new TreeSet<>();
+            while (!finished && events.size() < batchSize && read < (long) batchSize * TextJournal.READ_LIMIT) {
+                int limit = readSize(batchSize, events.size());
+                List<SourceLog.Row> rows = source.readAfter(state.lastSourceRowId(), limit);
+                finished = rows.size() < limit;
+                if (rows.isEmpty()) {
+                    break;
+                }
+                for (SourceLog.Row row : rows) {
+                    EventRow event = row.toEvent(row.rowId() + offset);
+                    if (filter.skips(source.eventNames(row.eventCode()), event.date())) {
+                        skippedCodes.add(row.eventCode());
+                    } else {
+                        events.add(event);
+                    }
+                }
+                firstId = read == 0 ? rows.get(0).rowId() : firstId;
+                read += rows.size();
+                state = state.advance(rows);
+            }
+            if (read == 0) {
                 break;
             }
 
-            long startTime = System.currentTimeMillis();
-            long offset = state.rowIdOffset();
-            List<EventRow> events = rows.stream().map(row -> row.toEvent(row.rowId() + offset)).toList();
             dictionaries.ensureKnown(events);
             insert(mssqlConn, events, dictionaries);
-            state = state.advance(rows);
             state.save(mssqlConn);
+            filter.save(mssqlConn);
             // Настройка перечитывается для каждой пачки: догоняющий перенос может идти долго
-            boolean deleteFromSource = settingsService.isCleanupSQLiteEnabled();
+            boolean deleteFromSource = !events.isEmpty() && settingsService.isCleanupSQLiteEnabled();
             if (deleteFromSource) {
-                cleanup.schedule(rows.get(0).rowId(), state.lastSourceRowId());
+                cleanup.schedule(firstId, state.lastSourceRowId(), skippedCodes);
             }
             mssqlConn.commit();
-            total += rows.size();
-            logBatch(rows.size(), startTime);
+            total += events.size();
+            if (!events.isEmpty()) {
+                logBatch(events.size(), startTime);
+            }
 
             if (deleteFromSource) {
                 cleanup.deletePending(state.maxTicks());
             }
-        } while (rows.size() == batchSize && !Thread.currentThread().isInterrupted());
+        }
+        logCycle(total, filter);
+    }
 
+    /** Сколько записей прочитать, чтобы добрать пачку: по одной читать невыгодно, если большая часть пропускается. */
+    static int readSize(int batchSize, int collected) {
+        return Math.max(batchSize - collected, Math.min(batchSize, 100));
+    }
+
+    private static void logCycle(long total, EventFilter filter) {
+        if (filter.skipped() > 0) {
+            log.info("Skipped {} records of the events excluded from the transfer.", filter.skipped());
+        }
         if (total == 0) {
             log.info("No new records found.");
         }
@@ -259,7 +299,7 @@ public class LogMigrationService {
      * Фиксируется вместе с самим переходом: при сбое все повторится сначала.
      */
     private SyncState skipTransferred(SourceLog source, SyncState state, TransferredEvents transferred,
-                                      DictionarySync dictionaries, Connection mssqlConn) throws SQLException {
+                                      EventFilter filter, DictionarySync dictionaries, Connection mssqlConn) throws SQLException {
         long offset = state.rowIdOffset();
         List<SourceLog.Row> rows;
         boolean finished = false;
@@ -268,7 +308,9 @@ public class LogMigrationService {
             for (SourceLog.Row row : rows) {
                 EventRow event = row.toEvent(row.rowId() + offset);
                 finished = finished || transferred.isAfterWindow(event.date());
-                if (finished || !transferred.skip(event.date(), event.session(), event.severity(), event.comment(), event.dataInfo())) {
+                Set<String> names = source.eventNames(event.eventCode());
+                boolean old = !finished && transferred.contains(event, names);
+                if (!old && !filter.skips(names, event.date()) && (finished || !transferred.wasSkipped(event, names))) {
                     events.add(event);
                 }
             }
@@ -277,6 +319,7 @@ public class LogMigrationService {
             state = state.advance(rows);
         }
         state.save(mssqlConn);
+        filter.save(mssqlConn);
         return state;
     }
 
@@ -291,14 +334,15 @@ public class LogMigrationService {
             mssqlConn.commit();
             dictionaryService.refreshEventCache();
 
+            EventFilter filter = new EventFilter();
             long total = 0;
             while (!Thread.currentThread().isInterrupted()) {
                 long startTime = System.currentTimeMillis();
                 TextPosition before = journal.position();
-                List<EventRow> rows = journal.nextBatch(batchSize);
+                filter.setEvents(settingsService.getSkippedEvents());
+                List<EventRow> rows = journal.nextBatch(batchSize, filter);
                 if (!rows.isEmpty()) {
-                    // После чтения записей: значения справочников 1С пишет раньше, чем записи с ними
-                    if (journal.refreshCodes()) {
+                    if (journal.codesChanged()) {
                         dictionaries.sync();
                     }
                     dictionaries.ensureKnown(rows);
@@ -307,6 +351,7 @@ public class LogMigrationService {
                 boolean advanced = !Objects.equals(before, journal.position());
                 if (advanced) {
                     journal.save(mssqlConn);
+                    filter.save(mssqlConn);
                     mssqlConn.commit();
                 }
                 if (!rows.isEmpty()) {
@@ -316,9 +361,8 @@ public class LogMigrationService {
                     break;
                 }
             }
-            if (total == 0) {
-                log.info("No new records found.");
-            }
+            journal.finished();
+            logCycle(total, filter);
         }
     }
 

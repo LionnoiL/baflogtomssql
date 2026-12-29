@@ -135,6 +135,20 @@ CREATE TABLE PendingSourceDelete
 )
 GO
 
+-- Коды событий, которые не перенесены по настройке skipped_events: такие строки остаются в журнале
+IF COL_LENGTH('PendingSourceDelete', 'kept_event_codes') IS NULL
+    ALTER TABLE PendingSourceDelete ADD kept_event_codes NVARCHAR(MAX)
+GO
+
+-- Когда последний раз пропущено событие по настройке skipped_events (см. EventFilter.java)
+IF OBJECT_ID('SkippedEvents', 'U') IS NULL
+CREATE TABLE SkippedEvents
+(
+    event_code NVARCHAR(1000) NOT NULL,
+    last_date  DATETIME2(3)   NOT NULL
+)
+GO
+
 IF OBJECT_ID('Settings', 'U') IS NULL
 CREATE TABLE Settings
 (

@@ -5,8 +5,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -49,7 +53,7 @@ public class SettingsService {
                     VALUES (source.setting_key, source.setting_value);
                 """;
         jdbcTemplate.update(sql, key, value);
-        log.info("Setting {} = {}", key, value);
+        log.info("Setting {} = {}", key, value.replace("\n", "; "));
     }
 
     public List<Integer> getExcludedEventIds() {
@@ -59,6 +63,24 @@ public class SettingsService {
                 .map(String::trim)
                 .map(Integer::parseInt)
                 .collect(Collectors.toList());
+    }
+
+    /** Коды событий, записи которых не переносятся в MS SQL. */
+    public Set<String> getSkippedEvents() {
+        return getSetting(SettingsValidator.SKIPPED_EVENTS, "").lines()
+                .filter(code -> !code.isBlank()).collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /**
+     * События, записей которых за период в MS SQL может не быть: не переносятся сейчас или не переносились тогда.
+     *
+     * @param from начало периода
+     */
+    public Set<String> getSkippedEventsSince(LocalDate from) {
+        Set<String> events = getSkippedEvents();
+        events.addAll(jdbcTemplate.queryForList(
+                "SELECT event_code FROM SkippedEvents WHERE last_date >= ?", String.class, Timestamp.valueOf(from.atStartOfDay())));
+        return events;
     }
 
     public boolean isCleanupEnabled() {

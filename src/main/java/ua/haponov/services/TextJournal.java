@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -36,6 +37,9 @@ final class TextJournal implements AutoCloseable {
         private long switchSince;
         private String reported;
         private TextPosition windowStart;
+        /** Незаконченная сверка с уже перенесенным и место, где она остановилась. */
+        private TransferredEvents unfinished;
+        private TextPosition unfinishedAt;
 
         Memory(Path lgf) {
             this.codes = new LgfCodes(lgf);
@@ -44,6 +48,8 @@ final class TextJournal implements AutoCloseable {
 
     private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final int FILE_DATE_LENGTH = 14;
+    /** Во сколько раз больше записей, чем переносится за один раз, можно прочитать, если остальные пропускаются. */
+    static final int READ_LIMIT = 20;
     private static final long MAX_BATCH_BYTES = 16 * 1024 * 1024;
 
     private final Path lgf;
@@ -57,6 +63,7 @@ final class TextJournal implements AutoCloseable {
     private int generation;
     private TextPosition position;
     private LgpReader reader;
+    private boolean codesChanged;
     /** Не null, пока записи сверяются с уже перенесенными. */
     private TransferredEvents transferred;
 
@@ -72,9 +79,11 @@ final class TextJournal implements AutoCloseable {
         return memory.codes;
     }
 
-    /** @return появились ли новые значения справочников */
-    boolean refreshCodes() throws IOException {
-        return memory.codes.refresh();
+    /** @return появились ли новые значения справочников после прошлого вызова */
+    boolean codesChanged() {
+        boolean changed = codesChanged;
+        codesChanged = false;
+        return changed;
     }
 
     /**
@@ -84,6 +93,9 @@ final class TextJournal implements AutoCloseable {
      */
     void resolve(Connection conn) throws SQLException, IOException {
         memory.codes.refresh();
+        TransferredEvents unfinished = memory.unfinished;
+        TextPosition unfinishedAt = memory.unfinishedAt;
+        memory.unfinished = null; // при ошибке в этом цикле сверку придется начать сначала
         SyncState stored = SyncState.load(conn);
         position = TextPosition.load(conn);
         lastRowId = Math.max(SyncState.maxTargetRowId(conn),
@@ -91,7 +103,8 @@ final class TextJournal implements AutoCloseable {
         generation = stored == null ? 0 : stored.generation();
 
         boolean moved = stored != null && stored.sourcePath() != null && !SyncState.samePath(stored.sourcePath(), lgf.toString());
-        boolean nothingTransferred = lastRowId == 0;
+        // Записи могли быть прочитаны, но все пропущены по настройке: тогда продолжаем как обычно
+        boolean nothingTransferred = lastRowId == 0 && (moved || position == null || position.lastDate() == null);
         if (nothingTransferred) {
             if (position == null || moved || !isValid(false)) {
                 position = null;
@@ -126,6 +139,8 @@ final class TextJournal implements AutoCloseable {
                             position.file(), position.offset(), position.lastDate());
                 }
                 resync(conn, position.lastDate(), "file " + position.file() + " was removed by 1C");
+            } else if (position.resyncDate() != null && unfinished != null && position.isSamePlace(unfinishedAt)) {
+                transferred = unfinished; // сверка продолжается с того же места
             } else if (position.resyncDate() != null) {
                 startResync(conn, position.resyncDate()); // прошлый раз сверка не закончилась
             }
@@ -236,33 +251,49 @@ final class TextJournal implements AutoCloseable {
         try (PreparedStatement stmt = conn.prepareStatement("SELECT MAX(event_date) FROM EventLogSync");
              ResultSet rs = stmt.executeQuery()) {
             rs.next();
-            if (rs.getTimestamp(1) != null) {
-                return rs.getTimestamp(1).toLocalDateTime();
+            LocalDateTime transferred = rs.getTimestamp(1) == null ? null : rs.getTimestamp(1).toLocalDateTime();
+            // Последние строки могли быть пропущены по настройке или уже удалены очисткой MS SQL
+            LocalDateTime read = stored == null || stored.maxTicks() == null ? null
+                    : LogMigrationService.convertTicks(stored.maxTicks());
+            if (transferred == null) {
+                return read == null ? LocalDateTime.now() : read;
             }
+            return read != null && read.isAfter(transferred) ? read : transferred;
         }
-        // Все перенесенное уже удалила очистка MS SQL
-        return stored != null && stored.maxTicks() != null
-                ? LogMigrationService.convertTicks(stored.maxTicks()) : LocalDateTime.now();
     }
 
-    /** Следующие записи журнала. Пустой список - новых записей пока нет. */
-    List<EventRow> nextBatch(int limit) throws IOException {
+    /**
+     * Следующие записи журнала без пропущенных по настройке. Пустой список - новых записей нет или все они пропущены:
+     * тогда позиция все равно сдвигается.
+     */
+    List<EventRow> nextBatch(int limit, EventFilter filter) throws IOException {
         List<EventRow> rows = new ArrayList<>();
         long bytes = 0;
+        long read = 0;
         LgpReader.Record last = null;
-        while (position != null) {
+        while (position != null && rows.size() < limit && bytes < MAX_BATCH_BYTES && read < (long) limit * READ_LIMIT) {
             if (reader == null && !openCurrent()) {
                 break;
             }
-            LgpReader.Record record = rows.size() < limit && bytes < MAX_BATCH_BYTES ? reader.next() : null;
-            if (record == null && rows.size() < limit && bytes < MAX_BATCH_BYTES && last == null) {
+            List<LgpReader.Record> records = read(LogMigrationService.readSize(limit, rows.size()));
+            if (records.isEmpty()) {
+                if (last != null) {
+                    break;
+                }
                 String next = nextFile(position.file());
-                // Последние записи могли появиться в файле уже после его конца, но до появления следующего
-                record = next == null ? null : reader.next();
-                if (record == null) {
+                if (next != null) {
+                    // Последние записи могли появиться в файле уже после его конца, но до появления следующего
+                    records = read(limit);
+                }
+                if (records.isEmpty()) {
                     if (next == null || !isReadyToSwitch(next)) {
                         reportDamagedEnd();
-                        position = reader.hasTail() ? position : position.withAtEnd();
+                        if (!reader.hasTail()) {
+                            position = position.withAtEnd();
+                            if (next == null) {
+                                memory.codes.allRecordsRead();
+                            }
+                        }
                         break;
                     }
                     if (reader.hasTail()) {
@@ -273,30 +304,50 @@ final class TextJournal implements AutoCloseable {
                     continue;
                 }
             }
-            if (record == null) {
-                break;
+            // После чтения записей: значения справочников 1С пишет раньше, чем записи с ними
+            codesChanged |= memory.codes.refresh();
+            read += records.size();
+            last = records.get(records.size() - 1);
+            LocalDateTime lastDate = position.lastDate();
+            for (LgpReader.Record record : records) {
+                EventRow row = record.toRow(lastRowId + 1);
+                if (transferred != null && transferred.isAfterWindow(row.date())) {
+                    transferred = null; // дальше уже перенесенного быть не может
+                }
+                if (isNew(row, filter)) {
+                    rows.add(row);
+                    lastRowId++;
+                    bytes += record.end() - record.start();
+                }
+                lastDate = lastDate == null || record.date().isAfter(lastDate) ? record.date() : lastDate;
             }
-            last = record;
-            boolean resync = position.resyncDate() != null;
-            if (resync && transferred.isAfterWindow(record.date())) {
-                resync = false; // дальше уже перенесенного быть не может
-                transferred = null;
-            }
-            if (!resync || !transferred.skip(record.date(), record.session(), record.severity(),
-                    record.comment(), record.dataInfo())) {
-                rows.add(record.toRow(++lastRowId));
-                bytes += record.end() - record.start();
-            }
-            LocalDateTime lastDate = position.lastDate() == null || record.date().isAfter(position.lastDate())
-                    ? record.date() : position.lastDate();
-            position = new TextPosition(position.journalId(), position.file(), record.end(), record.start(), null,
-                    lastDate, false, resync ? position.resyncDate() : null);
+            position = new TextPosition(position.journalId(), position.file(), last.end(), last.start(), null,
+                    lastDate, false, transferred == null ? null : position.resyncDate());
         }
         if (last != null) {
             position = new TextPosition(position.journalId(), position.file(), last.end(), last.start(),
                     reader.hash(last.start(), last.end()), position.lastDate(), false, position.resyncDate());
         }
         return rows;
+    }
+
+    private List<LgpReader.Record> read(int limit) throws IOException {
+        List<LgpReader.Record> records = new ArrayList<>();
+        long bytes = 0;
+        LgpReader.Record record;
+        while (records.size() < limit && bytes < MAX_BATCH_BYTES && (record = reader.next()) != null) {
+            records.add(record);
+            bytes += record.end() - record.start();
+        }
+        return records;
+    }
+
+    private boolean isNew(EventRow row, EventFilter filter) {
+        Set<String> names = memory.codes.possibleEventNames(row.eventCode());
+        if (transferred != null && transferred.contains(row, memory.codes.eventNames(row.eventCode()))) {
+            return false;
+        }
+        return !filter.skips(names, row.date()) && (transferred == null || !transferred.wasSkipped(row, names));
     }
 
     /** Открывает файл текущей позиции; если его уже нет - следующий. */
@@ -411,6 +462,12 @@ final class TextJournal implements AutoCloseable {
         if (position != null) {
             position.save(conn);
         }
+    }
+
+    /** Цикл закончен без ошибок, все прочитанное сохранено. */
+    void finished() {
+        memory.unfinished = transferred;
+        memory.unfinishedAt = position;
     }
 
     TextPosition position() {

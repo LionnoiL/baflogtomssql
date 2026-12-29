@@ -13,7 +13,9 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Последние перенесенные события. Нужны, когда точка продолжения не годится (журнал создан заново или сменился
@@ -23,23 +25,34 @@ import java.util.Map;
 final class TransferredEvents {
 
     private static final Duration CLOCK_CHANGE = Duration.ofHours(1);
+    /** Так читается пустое значение из MS SQL. */
+    private static final Set<String> NO_EVENT = Set.of("null");
 
     private final LocalDateTime from;
     private final LocalDateTime to;
     private final Map<String, Integer> counts = new HashMap<>();
+    /** Пропущенные по настройке события: в MS SQL их нет, но недостающими они не считаются. */
+    private final Map<String, LocalDateTime> lastSkipped = new HashMap<>();
 
     /** @param last время последнего перенесенного события */
     TransferredEvents(LocalDateTime last, Connection conn) throws SQLException {
         from = windowStart(last);
         to = last.plus(CLOCK_CHANGE);
         try (PreparedStatement stmt = conn.prepareStatement(
-                "SELECT event_date, session_id, severity, comment, data_info FROM EventLogSync WHERE event_date >= ?")) {
+                "SELECT l.event_date, l.session_id, l.severity, l.comment, l.data_info, e.event_code FROM EventLogSync l "
+                        + "LEFT JOIN EventNames e ON e.event_id = l.event_id WHERE l.event_date >= ?")) {
             stmt.setTimestamp(1, Timestamp.valueOf(from));
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     counts.merge(key(rs.getTimestamp(1).toLocalDateTime(), rs.getInt(2), rs.getInt(3),
-                            rs.getString(4), rs.getString(5)), 1, Integer::sum);
+                            rs.getString(4), rs.getString(5)) + rs.getString(6), 1, Integer::sum);
                 }
+            }
+        }
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT event_code, last_date FROM SkippedEvents");
+             ResultSet rs = stmt.executeQuery()) {
+            while (rs.next()) {
+                lastSkipped.put(rs.getString(1), rs.getTimestamp(2).toLocalDateTime());
             }
         }
     }
@@ -53,27 +66,45 @@ final class TransferredEvents {
         return date.isAfter(to);
     }
 
-    /** Нужно ли пропустить событие. Каждое перенесенное событие учитывается один раз. */
-    boolean skip(LocalDateTime date, int session, int severity, String comment, String dataInfo) {
-        if (date.isBefore(from)) {
+    /**
+     * Есть ли событие в MS SQL. Каждое перенесенное событие учитывается один раз: одинаковые события в одну секунду
+     * бывают, поэтому сверяется количество.
+     *
+     * @param names что код события означает или означал раньше: после сокращения 1С начинает коды заново
+     */
+    boolean contains(EventRow event, Set<String> names) {
+        if (event.date().isBefore(from)) {
             return true; // с более старыми событиями сверять нечем, об этом есть предупреждение в логе
         }
-        // Одинаковые события в одну секунду бывают, поэтому пропускается столько, сколько уже перенесено
-        String key = key(date, session, severity, comment, dataInfo);
-        boolean found = counts.containsKey(key);
-        counts.computeIfPresent(key, (k, count) -> count == 1 ? null : count - 1);
-        return found;
+        String key = key(event.date(), event.session(), event.severity(), event.comment(), event.dataInfo());
+        Set<String> possible = event.eventCode() == 0 ? NO_EVENT : new LinkedHashSet<>(names);
+        if (event.eventCode() != 0) {
+            possible.add(DictionarySync.unknownEvent(event.eventCode())); // перенесено раньше, чем стало известно название
+        }
+        for (String name : possible) {
+            if (counts.containsKey(key + name)) {
+                counts.computeIfPresent(key + name, (k, count) -> count == 1 ? null : count - 1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Могло ли событие быть пропущено по настройке, которая действовала тогда. */
+    boolean wasSkipped(EventRow event, Set<String> names) {
+        LocalDateTime date = event.date().truncatedTo(ChronoUnit.SECONDS); // в текстовом журнале долей секунды нет
+        return !names.isEmpty() && names.stream().allMatch(name ->
+                lastSkipped.containsKey(name) && !date.isAfter(lastSkipped.get(name)));
     }
 
     /**
-     * Событие в ключ не входит: при сокращении журнала 1С может начать коды событий заново.
-     * CR тоже: переводы строк в разных форматах и версиях записаны по-разному.
+     * CR в ключ не входит: переводы строк в разных форматах и версиях записаны по-разному.
      */
     private static String key(LocalDateTime date, int session, int severity, String comment, String dataInfo) {
         String text = (comment == null ? "" : comment) + '\0' + (dataInfo == null ? "" : dataInfo);
         try {
             return date.truncatedTo(ChronoUnit.SECONDS) + "|" + session + "|" + severity + "|" + HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256").digest(text.replace("\r", "").getBytes(StandardCharsets.UTF_8)));
+                    MessageDigest.getInstance("SHA-256").digest(text.replace("\r", "").getBytes(StandardCharsets.UTF_8))) + "|";
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }

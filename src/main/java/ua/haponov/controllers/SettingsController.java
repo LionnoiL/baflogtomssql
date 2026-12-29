@@ -3,9 +3,12 @@ package ua.haponov.controllers;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import ua.haponov.dto.Event;
+import ua.haponov.services.DictionaryService;
 import ua.haponov.services.InvalidSettingException;
 import ua.haponov.services.SettingsService;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -14,10 +17,17 @@ import java.util.Map;
 public class SettingsController {
 
     private final SettingsService settingsService;
+    private final DictionaryService dictionaryService;
 
     @GetMapping
     public Map<String, String> getAllSettings() {
         return settingsService.getAllSettings();
+    }
+
+    /** События, которые можно выбрать в настройке skipped_events. */
+    @GetMapping("/known-events")
+    public List<Event> getKnownEvents() {
+        return dictionaryService.getKnownEvents();
     }
 
     @PostMapping("/{key}")

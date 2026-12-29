@@ -234,7 +234,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
         file = dir.resolve("other.lgd"); // журнал другой базы, номера те же
         createJournal();
         events(1, 9, 1000);
-        jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 4)");
+        jdbc.update("INSERT INTO PendingSourceDelete (first_id, last_id) VALUES (1, 4)");
 
         service(file).run();
         service(file).run();
@@ -362,7 +362,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
         setting("cleanup_sqlite_enabled", "false");
         events(1, 6, 0);
         migration.run();
-        jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 3)");
+        jdbc.update("INSERT INTO PendingSourceDelete (first_id, last_id) VALUES (1, 3)");
 
         migration.run();
         assertThat(journalIds()).hasSize(6);
@@ -376,7 +376,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     void pendingDeletionIsDiscardedWhenNumberingRestarts() {
         events(1, 4, 0);
         migration.run();
-        jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 4)");
+        jdbc.update("INSERT INTO PendingSourceDelete (first_id, last_id) VALUES (1, 4)");
         recreateJournal();
         events(1, 2, 1000);
 
@@ -392,7 +392,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     void rowsNewerThanTransferredAreNeverDeleted() throws Exception {
         events(1, 2, 0);
         events(3, 4, 1000);
-        assertThat(SourceLog.deleteRange(file.toString(), 1, 4, BASE + 500 * 10_000L)).isEqualTo(2);
+        assertThat(SourceLog.deleteRange(file.toString(), 1, 4, BASE + 500 * 10_000L, null)).isEqualTo(2);
         assertThat(journalIds()).containsExactly(3L, 4L);
     }
 
@@ -435,6 +435,63 @@ class LogMigrationServiceTest extends MssqlTestBase {
         assertThat(LogMigrationService.convertTicks(BASE + 1234).getNano()).isEqualTo(123_400_000);
         LocalDateTime whole = LogMigrationService.convertTicks(BASE);
         assertThat(LogMigrationService.convertTicks(BASE + 9999).withNano(0)).isEqualTo(whole);
+    }
+
+    // --- события, которые не переносятся
+
+    @Test
+    void skippedEventsStayInTheJournal() {
+        setting("skipped_events", "_$Transaction$_.Begin");
+        setting("cleanup_sqlite_enabled", "true");
+        journal.update("INSERT INTO EventCodes VALUES (2, '\"_$Transaction$_.Begin\"')");
+        events(1, 100, 0);
+        journal.update("UPDATE EventLog SET eventCode = 2 WHERE rowID % 10 <> 0");
+        journal.update("UPDATE EventLog SET eventCode = 7 WHERE rowID = 5"); // такого кода нет в справочнике
+
+        migration.run();
+
+        assertThat(rowIds()).containsExactly(5L, 10L, 20L, 30L, 40L, 50L, 60L, 70L, 80L, 90L, 100L);
+        assertThat(checkpoint()).isEqualTo(100);
+        assertThat(count("PendingSourceDelete")).isZero();
+        assertThat(journalIds()).hasSize(89).doesNotContain(5L, 10L, 100L);
+
+        // Настройку выключили: пропущенное не догружается и не удаляется
+        setting("skipped_events", "");
+        event(101, 101);
+        journal.update("UPDATE EventLog SET eventCode = 2 WHERE rowID = 101");
+        migration.run();
+        assertThat(rowIds()).hasSize(12).endsWith(101L);
+        assertThat(journalIds()).hasSize(89);
+    }
+
+    @Test
+    void longRunOfSkippedEventsDoesNotStopTransfer() {
+        setting("skipped_events", "_$Transaction$_.Begin");
+        journal.update("INSERT INTO EventCodes VALUES (2, '\"_$Transaction$_.Begin\"')");
+        events(1, 201, 0);
+        journal.update("UPDATE EventLog SET eventCode = 2 WHERE rowID < 201");
+        migration.run();
+        assertThat(rowIds()).containsExactly(201L);
+    }
+
+    /** Последние строки журнала пропущены: восстановленная копия все равно узнается. */
+    @Test
+    void restoredBackupEndingWithSkippedEvents() throws Exception {
+        setting("skipped_events", "_$Transaction$_.Begin");
+        journal.update("INSERT INTO EventCodes VALUES (2, '\"_$Transaction$_.Begin\"')");
+        events(1, 6, 0);
+        journal.update("UPDATE EventLog SET eventCode = 2 WHERE rowID IN (5, 6)");
+        Path backup = dir.resolve("backup.lgd");
+        Files.copy(file, backup);
+        events(7, 9, 0);
+        migration.run();
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 7L, 8L, 9L);
+
+        Files.copy(backup, file, StandardCopyOption.REPLACE_EXISTING);
+        migration.run();
+        event(7, 1000);
+        migration.run();
+        assertThat(rowIds()).hasSize(8);
     }
 
     // --- вспомогательное

@@ -659,6 +659,30 @@
 
                     <div class="col-md-6">
 
+                        <h4 th:text="#{options.skip.title}">Не переносить события</h4>
+                        <div class="mb-4">
+                            <label for="skippedEvents" class="form-label" th:text="#{options.skip.label}">Коды событий,
+                                по одному в строке:</label>
+                            <textarea class="form-control font-monospace" id="skippedEvents" rows="5"></textarea>
+                            <div class="d-flex flex-wrap gap-2 mt-2">
+                                <select class="form-select form-select-sm w-auto" id="skippedEventsSelect"
+                                        style="max-width: 100%;">
+                                    <option value="" th:text="#{options.cleanup.select_events}">Выбрать...</option>
+                                </select>
+                                <button type="button" class="btn btn-sm btn-outline-secondary"
+                                        onclick="addSkippedEvents(['_$Transaction$_.Begin', '_$Transaction$_.Commit'])"
+                                        th:text="#{options.skip.transactions}">Служебные: транзакции</button>
+                            </div>
+                            <div class="alert alert-warning py-2 mt-2 mb-0 d-none" data-skip-warning="_$Session$_."
+                                 th:text="#{options.skip.warning.session}"></div>
+                            <div class="alert alert-warning py-2 mt-2 mb-0 d-none" data-skip-warning="_$Job$_."
+                                 th:text="#{options.skip.warning.job}"></div>
+                            <div class="alert alert-warning py-2 mt-2 mb-0 d-none" data-skip-warning="_$InfoBase$_."
+                                 th:text="#{options.skip.warning.infobase}"></div>
+                            <div class="form-text" th:text="#{options.skip.help}"></div>
+                            <div class="form-text" th:unless="${textJournal}" th:text="#{options.skip.sqlite}"></div>
+                        </div>
+
                         <h4 th:text="#{options.weekends.title}">Вихідні дні та нічний час</h4>
 
                         <div class="mb-3">
@@ -850,7 +874,7 @@
         const csrfHeader = document.querySelector('meta[name="csrf-header"]').content;
         return fetch(withBase(url), {
             method: 'POST',
-            headers: {'Content-Type': 'text/plain', [csrfHeader]: csrfToken},
+            headers: {'Content-Type': 'text/plain;charset=UTF-8', [csrfHeader]: csrfToken},
             body: body
         });
     }
@@ -994,6 +1018,8 @@
 
                 document.getElementById('nightStartTime').value = data.night_start_time || '23:00:00';
                 document.getElementById('nightEndTime').value = data.night_end_time || '06:00:00';
+                document.getElementById('skippedEvents').value = data.skipped_events || '';
+                showSkipWarnings();
 
             });
 
@@ -1019,7 +1045,38 @@
                 });
             })
             .catch(err => console.error('Error loading events:', err));
+
+        fetch(withBase('/api/settings/known-events'))
+            .then(response => response.json())
+            .then(events => {
+                const select = document.getElementById('skippedEventsSelect');
+                select.length = 1;
+                events.forEach(event => select.add(new Option(`${event.name} (${event.code})`, event.code)));
+            })
+            .catch(err => console.error('Error loading events:', err));
     }
+
+    function skippedEvents() {
+        return document.getElementById('skippedEvents').value.split('\n').map(v => v.trim()).filter(v => v !== '');
+    }
+
+    function addSkippedEvents(codes) {
+        document.getElementById('skippedEvents').value = [...new Set([...skippedEvents(), ...codes])].join('\n');
+        showSkipWarnings();
+    }
+
+    function showSkipWarnings() {
+        const codes = skippedEvents();
+        document.querySelectorAll('[data-skip-warning]').forEach(warning =>
+            warning.classList.toggle('d-none', !codes.some(code => code.startsWith(warning.dataset.skipWarning))));
+    }
+
+    document.getElementById('skippedEvents').addEventListener('input', showSkipWarnings);
+
+    document.getElementById('skippedEventsSelect').addEventListener('change', function () {
+        if (this.value) addSkippedEvents([this.value]);
+        this.value = '';
+    });
 
     document.getElementById('applog-tab').addEventListener('shown.bs.tab', updateAppLogs);
 
@@ -1057,6 +1114,7 @@
             {key: 'weekend_days', value: selectedWeekends},
             {key: 'night_start_time', value: document.getElementById('nightStartTime').value},
             {key: 'night_end_time', value: document.getElementById('nightEndTime').value},
+            {key: 'skipped_events', value: skippedEvents().join('\n')},
             ...flags.filter(f => f.value === 'true')
         ];
 

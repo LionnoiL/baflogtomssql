@@ -1,0 +1,3 @@
+<div th:fragment="notice" th:if="${skippedEvents}" class="alert alert-warning py-2 mb-2"
+     th:text="#{reports.skipped(${skippedEvents})}">Отчет неполный: часть событий не переносится
+</div>

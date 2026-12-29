@@ -10,7 +10,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Журнал регистрации 1С (SQLite, .lgd). Чтение идет через соединение "только чтение",
@@ -37,6 +40,7 @@ final class SourceLog implements JournalCodes, AutoCloseable {
             """;
 
     private final Connection conn;
+    private final Map<Integer, Set<String>> eventNames = new HashMap<>();
 
     private SourceLog(Connection conn) {
         this.conn = conn;
@@ -101,6 +105,20 @@ final class SourceLog implements JournalCodes, AutoCloseable {
         return codes;
     }
 
+    /** Новый код дочитывается из журнала; если его нет и там, до конца цикла он считается неизвестным. */
+    @Override
+    public Set<String> eventNames(int code) throws SQLException {
+        Set<String> names = eventNames.get(code);
+        if (names == null) {
+            for (Code event : readCodes("EventCodes", false)) {
+                String name = DictionarySync.eventName(event);
+                eventNames.put(event.code(), name == null ? Set.of() : Set.of(name));
+            }
+            names = eventNames.computeIfAbsent(code, k -> Set.of());
+        }
+        return names;
+    }
+
     /**
      * Наибольший номер, который журнал когда-либо выдал. У 1С rowID объявлен как AUTOINCREMENT,
      * поэтому номер сохраняется в sqlite_sequence и после удаления строк.
@@ -156,8 +174,9 @@ final class SourceLog implements JournalCodes, AutoCloseable {
      *
      * @param maxTicks наибольшая дата среди перенесенных строк. Более новые не удаляются: если файл журнала
      *                 только что заменили, под теми же номерами в нем уже другие, не перенесенные строки
+     * @param keptEventCodes коды событий через запятую, строки которых не перенесены и остаются; может быть null
      */
-    static int deleteRange(String path, long firstId, long lastId, long maxTicks) throws SQLException {
+    static int deleteRange(String path, long firstId, long lastId, long maxTicks, String keptEventCodes) throws SQLException {
         SQLiteConfig config = new SQLiteConfig();
         config.resetOpenMode(SQLiteOpenMode.CREATE);
         try (Connection conn = config.createConnection("jdbc:sqlite:" + path);
@@ -175,7 +194,8 @@ final class SourceLog implements JournalCodes, AutoCloseable {
 
             int deleted;
             try (PreparedStatement delete = conn.prepareStatement(
-                    "DELETE FROM EventLog WHERE rowID >= ? AND rowID <= ? AND date <= ?")) {
+                    "DELETE FROM EventLog WHERE rowID >= ? AND rowID <= ? AND date <= ?"
+                            + (keptEventCodes == null ? "" : " AND COALESCE(eventCode, 0) NOT IN (" + keptEventCodes + ")"))) {
                 delete.setLong(1, firstId);
                 delete.setLong(2, lastId);
                 delete.setLong(3, maxTicks);

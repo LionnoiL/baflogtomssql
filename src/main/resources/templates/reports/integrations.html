@@ -1,4 +1,5 @@
 <div th:fragment="report">
+    <div th:replace="~{reports/skipped-notice :: notice}"></div>
     <div id="currentFilters" class="row g-3">
         <div class="col-md-2">
             <label class="form-label small mb-1" th:text="#{reports.filter.from}">Період з</label>

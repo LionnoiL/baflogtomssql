@@ -9,9 +9,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import ua.haponov.dto.reports.ReportRows;
 import ua.haponov.services.ReportService;
+import ua.haponov.services.SettingsService;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.stream.Collectors;
 
 @Controller
 @RequestMapping("/reports")
@@ -19,6 +21,7 @@ import java.time.format.DateTimeFormatter;
 public class ReportsController {
 
     private final ReportService reportService;
+    private final SettingsService settingsService;
 
     @GetMapping("/fragment/{type}")
     public String getReportFragment(
@@ -61,7 +64,27 @@ public class ReportsController {
             model.addAttribute("rowLimit", limitedRows.limited() ? ReportRows.MAX_ROWS : null);
         }
         model.addAttribute("reportData", data);
+        model.addAttribute("skippedEvents", skippedEvents(type, from));
 
         return "reports/" + type + " :: report";
+    }
+
+    /** Не перенесенные по настройке события, без которых отчет неполон; null - таких нет. */
+    private String skippedEvents(String type, String from) {
+        String group = switch (type) {
+            case "current-users", "auth-audit" -> "_$Session$_.";
+            case "integrations" -> "_$Job$_.";
+            case "administrative-action" -> "_$InfoBase$_.";
+            case "suspicious", "load-graph", "intra-diurnal-activity", "activity_matrix", "top-errors" -> "";
+            default -> null;
+        };
+        if (group == null) {
+            return null;
+        }
+        // Отчет о текущих пользователях смотрит на 30 дней назад
+        LocalDate start = type.equals("current-users") ? LocalDate.now().minusDays(30) : LocalDate.parse(from);
+        String events = settingsService.getSkippedEventsSince(start).stream()
+                .filter(code -> code.startsWith(group)).sorted().collect(Collectors.joining(", "));
+        return events.isEmpty() ? null : events;
     }
 }

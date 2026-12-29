@@ -73,6 +73,7 @@ public class LogTools {
     }
 
     record SettingsDto(String base, boolean cleanupEnabled, int keepDays, List<EventDto> excludedEvents,
+                       List<EventDto> skippedEvents,
                        String journalFormat, Boolean deleteFromJournalAfterTransfer, List<String> weekendDays,
                        String nightStart, String nightEnd) {
     }
@@ -119,6 +120,8 @@ public class LogTools {
                 Показывает настройки одной базы 1С. Изменить их можно только на странице сервиса. \
                 cleanupEnabled - включено ли удаление старых записей из MS SQL; keepDays - сколько дней они хранятся; \
                 excludedEvents - события, записи которых не удаляются; если cleanupEnabled = false, из MS SQL не удаляется ничего. \
+                skippedEvents - события, записи которых в MS SQL не переносятся: поиск их не найдет; id = null, если таких \
+                записей в базе еще не было. \
                 deleteFromJournalAfterTransfer - удаляются ли записи из журнала самой 1С после переноса, \
                 от остальных настроек очистки не зависит; null - неприменимо: из текстового журнала (journalFormat = text) \
                 удалять записи нельзя. weekendDays, nightStart, nightEnd - выходные и ночное время \
@@ -146,6 +149,12 @@ public class LogTools {
             Event event = events.get(id);
             return event == null ? new EventDto(id, null, null) : new EventDto(id, event.getName(), event.getCode());
         }).toList();
+        Map<String, Event> known = dictionaryService.getKnownEvents().stream()
+                .collect(Collectors.toMap(Event::getCode, event -> event));
+        List<EventDto> skipped = settingsService.getSkippedEvents().stream().map(code -> {
+            Event event = known.get(code);
+            return event == null ? new EventDto(null, null, code) : new EventDto(event.getId(), event.getName(), code);
+        }).toList();
         List<String> weekend = settingsService.getWeekendDays().stream()
                 .filter(day -> day >= 1 && day <= 7) // старые версии сохраняли значения без проверки
                 .map(day -> DayOfWeek.of(day).getDisplayName(TextStyle.FULL_STANDALONE, Locale.forLanguageTag("ru"))).toList();
@@ -153,7 +162,7 @@ public class LogTools {
         String nightEnd = settingsService.getNightEndTime();
         boolean night = !nightStart.isEmpty() && !nightEnd.isEmpty(); // так же решает отчет
         boolean text = JournalPath.isTextJournal(base.sqlitePath());
-        return new SettingsDto(base.id(), settingsService.isCleanupEnabled(), settingsService.getCleanupDays(), excluded,
+        return new SettingsDto(base.id(), settingsService.isCleanupEnabled(), settingsService.getCleanupDays(), excluded, skipped,
                 text ? "text" : "sqlite", text ? null : settingsService.isCleanupSQLiteEnabled(), weekend, night ? nightStart : null, night ? nightEnd : null);
     }
 

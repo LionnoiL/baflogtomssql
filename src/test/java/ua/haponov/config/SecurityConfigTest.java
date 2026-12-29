@@ -116,7 +116,7 @@ class SecurityConfigTest extends MssqlTestBase {
     @CsvSource({
             "unknown_key, 1", "cleanup_days, 0", "cleanup_days, -1", "cleanup_days, abc", "cleanup_days, ''",
             "cleanup_enabled, yes", "cleanup_excluded_event_ids, '1,x'", "cleanup_excluded_event_ids, '1,,2'",
-            "weekend_days, 8", "night_start_time, 25:00", "night_end_time, abc"
+            "weekend_days, 8", "night_start_time, 25:00", "night_end_time, abc", "skipped_events, 'a\"b'"
     })
     void invalidSettingsAreRejected(String key, String value) throws Exception {
         save(key, value, 400);
@@ -126,12 +126,29 @@ class SecurityConfigTest extends MssqlTestBase {
     @ParameterizedTest
     @CsvSource({
             "cleanup_days, 1", "cleanup_enabled, true", "cleanup_sqlite_enabled, false",
-            "cleanup_excluded_event_ids, ''", "weekend_days, '6,7'", "night_start_time, 23:00:00", "night_end_time, ''"
+            "cleanup_excluded_event_ids, ''", "weekend_days, '6,7'", "night_start_time, 23:00:00", "night_end_time, ''",
+            "skipped_events, '_$Transaction$_.Begin\nОбмен, загрузка'", "skipped_events, ''"
     })
     void validSettingsAreSaved(String key, String value) throws Exception {
         save(key, value, 200);
         assertThat(jdbc.queryForObject("SELECT setting_value FROM Settings WHERE setting_key = ?", String.class, key))
                 .isEqualTo(value);
+    }
+
+    @Test
+    void reportsWarnAboutSkippedEvents() throws Exception {
+        jdbc.update("INSERT INTO SkippedEvents VALUES ('_$Job$_.Start', GETDATE()), ('_$Job$_.Old', '2020-01-01')");
+        jdbc.update("INSERT INTO Settings VALUES ('skipped_events', '_$Session$_.Finish')");
+        for (var report : java.util.Map.of("auth-audit", "_$Session$_.Finish", "current-users", "_$Session$_.Finish",
+                "integrations", "_$Job$_.Start", "load-graph", "_$Job$_.Start, _$Session$_.Finish").entrySet()) {
+            mvc.perform(get("/reports/fragment/" + report.getKey()).param("lang", "ru").with(httpBasic("admin", "test-password")))
+                    .andExpect(status().isOk())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.containsString("записей " + report.getValue() + ".")));
+        }
+        mvc.perform(get("/reports/fragment/administrative-action").with(httpBasic("admin", "test-password")))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("alert-warning"))));
+        mvc.perform(get("/api/settings/known-events").with(httpBasic("admin", "test-password")))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.containsString("_$Transaction$_.Begin")));
     }
 
     @Test

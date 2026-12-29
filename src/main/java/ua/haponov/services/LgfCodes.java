@@ -9,8 +9,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -28,6 +30,9 @@ final class LgfCodes implements JournalCodes {
     private final Map<String, Map<Integer, Code>> codes = new TreeMap<>();
     /** Последнее название объекта по uuid: у старого и нового кода одного объекта оно должно быть общим. */
     private final Map<String, String> names = new HashMap<>();
+    private final Map<Integer, Set<String>> eventNames = new HashMap<>();
+    /** То же, но без названий, которые в еще не прочитанных записях встретиться не могут. */
+    private final Map<Integer, Set<String>> possibleEventNames = new HashMap<>();
     private String journalId;
     private long offset;
     /** Последний прочитанный элемент: если он на месте, файл только дописан. */
@@ -52,6 +57,8 @@ final class LgfCodes implements JournalCodes {
             if (!appended) {
                 codes.clear();
                 names.clear();
+                eventNames.clear();
+                possibleEventNames.clear();
                 journalId = header.journalId();
                 offset = header.length();
                 lastElement = new byte[0];
@@ -69,6 +76,28 @@ final class LgfCodes implements JournalCodes {
         return codes.getOrDefault(table, Map.of()).values().stream()
                 .map(code -> new Code(code.code(), names.getOrDefault(table + code.uuid(), code.name()), code.uuid()))
                 .toList();
+    }
+
+    @Override
+    public Set<String> eventNames(int code) {
+        return eventNames.getOrDefault(code, Set.of());
+    }
+
+    /**
+     * Что код может означать в записях, которые читаются сейчас. После сокращения 1С начинает коды заново, и по старым
+     * записям не видно, какое из значений верное. Поэтому возвращаются все, пока журнал не прочитан до конца.
+     */
+    Set<String> possibleEventNames(int code) {
+        return possibleEventNames.getOrDefault(code, Set.of());
+    }
+
+    /** Все записи прочитаны: в следующих действуют только последние значения кодов. */
+    void allRecordsRead() {
+        for (Set<String> meanings : possibleEventNames.values()) {
+            while (meanings.size() > 1) {
+                meanings.remove(meanings.iterator().next());
+            }
+        }
     }
 
     private boolean parse(byte[] tail) {
@@ -119,6 +148,14 @@ final class LgfCodes implements JournalCodes {
         }
         codes.computeIfAbsent(table, t -> new TreeMap<>())
                 .put(code, new Code(code, parser.string(name), uuid));
+        if (table.equals("EventCodes")) {
+            String event = DictionarySync.eventName(new Code(code, parser.string(name), null));
+            for (Map<Integer, Set<String>> known : List.of(eventNames, possibleEventNames)) {
+                Set<String> meanings = known.computeIfAbsent(code, k -> new LinkedHashSet<>());
+                meanings.remove(event); // последнее значение должно быть в конце
+                meanings.add(event == null ? DictionarySync.unknownEvent(code) : event);
+            }
+        }
     }
 
     private static int nextLine(byte[] bytes, int pos) {

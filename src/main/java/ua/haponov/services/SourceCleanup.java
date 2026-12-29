@@ -9,6 +9,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Удаление перенесенных строк из файла журнала. Диапазон запоминается в одной транзакции с пачкой
@@ -17,7 +19,7 @@ import java.util.List;
 @Slf4j
 class SourceCleanup {
 
-    private record Range(long firstId, long lastId) {
+    private record Range(long firstId, long lastId, String keptEventCodes) {
     }
 
     private final String sqlitePath;
@@ -30,12 +32,18 @@ class SourceCleanup {
         this.conn = conn;
     }
 
-    /** Фиксирует транзакцию вызывающий код - вместе с самими записями. */
-    void schedule(long firstId, long lastId) throws SQLException {
+    /**
+     * Фиксирует транзакцию вызывающий код - вместе с самими записями.
+     *
+     * @param skippedEventCodes события, которые в этом диапазоне не перенесены: их строки удалять нельзя
+     */
+    void schedule(long firstId, long lastId, Set<Integer> skippedEventCodes) throws SQLException {
         try (PreparedStatement stmt = conn.prepareStatement(
-                "INSERT INTO PendingSourceDelete (first_id, last_id) VALUES (?, ?)")) {
+                "INSERT INTO PendingSourceDelete (first_id, last_id, kept_event_codes) VALUES (?, ?, ?)")) {
             stmt.setLong(1, firstId);
             stmt.setLong(2, lastId);
+            stmt.setString(3, skippedEventCodes.isEmpty() ? null
+                    : skippedEventCodes.stream().map(String::valueOf).collect(Collectors.joining(",")));
             stmt.executeUpdate();
         }
     }
@@ -47,7 +55,8 @@ class SourceCleanup {
         for (Range range : loadPending()) {
             int deleted;
             try {
-                deleted = SourceLog.deleteRange(sqlitePath, range.firstId(), range.lastId(), maxTicks);
+                deleted = SourceLog.deleteRange(sqlitePath, range.firstId(), range.lastId(), maxTicks,
+                        range.keptEventCodes());
             } catch (SQLException e) {
                 failed = true;
                 log.warn("Failed to clear records in SQLite with ID range [{} - {}], will retry in the next cycle: {}",
@@ -77,9 +86,9 @@ class SourceCleanup {
     private List<Range> loadPending() throws SQLException {
         List<Range> ranges = new ArrayList<>();
         try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT first_id, last_id FROM PendingSourceDelete ORDER BY first_id")) {
+             ResultSet rs = stmt.executeQuery("SELECT first_id, last_id, kept_event_codes FROM PendingSourceDelete ORDER BY first_id")) {
             while (rs.next()) {
-                ranges.add(new Range(rs.getLong(1), rs.getLong(2)));
+                ranges.add(new Range(rs.getLong(1), rs.getLong(2), rs.getString(3)));
             }
         }
         return ranges;

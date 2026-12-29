@@ -25,6 +25,7 @@ class DictionarySync {
     /** Как найти в MS SQL объект по коду журнала. */
     enum Matching {CODE, VALUE, UUID}
 
+    static final String UNKNOWN_EVENT = "Unknown Event";
     private static final int MAX_NAME_LENGTH = 1000;
     static final String EMPTY_UUID = "00000000-0000-0000-0000-000000000000";
 
@@ -33,7 +34,7 @@ class DictionarySync {
         COMPUTERS("ComputerCodes", "Computers", "computer_id", "computer_name", false, "Unknown Computer"),
         APPLICATIONS("AppCodes", "Applications", "app_id", "app_name", false, "Unknown App"),
         METADATA("MetadataCodes", "Metadata", "metadata_id", "metadata_name", true, "Unknown Metadata"),
-        EVENTS("EventCodes", "EventNames", "event_id", "event_code", false, "Unknown Event");
+        EVENTS("EventCodes", "EventNames", "event_id", "event_code", false, DictionarySync.UNKNOWN_EVENT);
 
         final String sourceTable;
         final String table;
@@ -258,6 +259,16 @@ class DictionarySync {
             return dictionary == Dictionary.EVENTS ? null : placeholder(dictionary, code.code());
         }
         return name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH) : name;
+    }
+
+    /** Код события так, как он хранится в MS SQL, или null. */
+    static String eventName(JournalCodes.Code code) {
+        return cleanName(Dictionary.EVENTS, code);
+    }
+
+    /** Название события, кода которого нет в журнале. */
+    static String unknownEvent(int code) {
+        return placeholder(Dictionary.EVENTS, code);
     }
 
     private static String placeholder(Dictionary dictionary, int code) {

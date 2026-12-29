@@ -301,6 +301,37 @@ class TextJournalTest extends MssqlTestBase {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM TextJournalState WHERE resync_date IS NULL", Integer.class)).isOne();
     }
 
+    /** Пока сверка не закончена, каждый цикл продолжает ее, а не начинает сначала. */
+    @Test
+    void unfinishedComparisonIsContinued(CapturedOutput output) throws IOException {
+        codes(EVENTS);
+        setting("skipped_events", SKIP);
+        append(DAY1, record("20260301100000", "x"), event(11, "20260301100000", ""));
+        run();
+        Files.delete(dir.resolve(DAY1));
+        id = "id-2";
+        codes(EVENTS);
+        append(DAY1, record("20260301100000", "x"), event(11, "20260301100000", ""));
+        run();
+        append(DAY1, record("20260301100000", "x"));
+        run();
+        run();
+        assertThat(comments()).containsExactly("x", "x");
+        assertThat(output.getOut().split("Skipped 1 records", -1)).hasSize(3);
+
+        // Ошибка посреди сверки: повтор с начала ничего не теряет и не удваивает
+        append(DAY1, record("20260301100001", "y"), record("20260301100001", "y"));
+        jdbc.execute("CREATE TRIGGER StopTransfer ON EventLogSync AFTER INSERT AS THROW 50000, 'stop', 1");
+        try {
+            run();
+        } finally {
+            jdbc.execute("DROP TRIGGER StopTransfer");
+        }
+        run();
+        run();
+        assertThat(comments()).containsExactly("x", "x", "y", "y");
+    }
+
     /** Обычное продолжение от времени записей не зависит. */
     @Test
     void clockMovedBackDuringNormalTransfer() throws IOException {
@@ -360,6 +391,158 @@ class TextJournalTest extends MssqlTestBase {
         assertThat(output).contains("specify the file that 1C is using now");
     }
 
+    // --- события, которые не переносятся
+
+    private static final String EVENTS = CODES + """
+            ,
+            {4,"_$Transaction$_.Begin",11},
+            {4,"_$Transaction$_.Commit",12}""".replace("\n", "\r\n");
+    private static final String SKIP = "_$Transaction$_.Begin\n_$Transaction$_.Commit";
+
+    /** Больше предела чтения за раз (3 * 20): пачки целиком из пропущенных, позиция все равно сдвигается. */
+    @Test
+    void skippedEventsMoveThePosition(CapturedOutput output) throws IOException {
+        codes(EVENTS);
+        setting("skipped_events", SKIP);
+        append(DAY1, record("20260301100000", "a"));
+        for (int i = 0; i < 200; i++) {
+            append(DAY1, event(11 + i % 2, "20260301100001", ""));
+        }
+        run();
+        assertThat(comments()).containsExactly("a");
+        assertThat(offset()).isEqualTo(Files.size(dir.resolve(DAY1)));
+        assertThat(output).contains("Skipped 200 records");
+        restart();
+        run();
+        append(DAY1, event(11, "20260301100002", ""), record("20260301100002", "b"), event(12, "20260301100002", ""));
+        append(DAY2, event(11, "20260302100002", ""), record("20260302100002", "c"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b", "c");
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L);
+        assertThat(output.getOut().split("Skipped 200 records")).hasSize(2);
+        assertThat(jdbc.queryForList("SELECT event_code FROM SkippedEvents ORDER BY event_code", String.class))
+                .containsExactly("_$Transaction$_.Begin", "_$Transaction$_.Commit");
+    }
+
+    @Test
+    void restartAmongSkippedEvents() throws IOException {
+        codes(EVENTS);
+        setting("skipped_events", SKIP);
+        for (int i = 0; i < 10; i++) {
+            append(DAY1, event(11, "2026030110000" + i, ""), record("2026030110000" + i, "r" + i), event(12, "2026030110000" + i, ""));
+        }
+        jdbc.execute("CREATE TRIGGER StopTransfer ON EventLogSync AFTER INSERT AS "
+                + "IF EXISTS (SELECT 1 FROM inserted WHERE comment = 'r7') THROW 50000, 'stop', 1");
+        try {
+            run();
+        } finally {
+            jdbc.execute("DROP TRIGGER StopTransfer");
+        }
+        assertThat(comments()).isNotEmpty().hasSizeLessThan(8);
+        restart();
+        run();
+        assertThat(comments()).containsExactly("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9");
+    }
+
+    @Test
+    void settingAffectsOnlyNewRecords() throws IOException {
+        codes(EVENTS);
+        append(DAY1, event(11, "20260301100000", "t1"));
+        run();
+        setting("skipped_events", SKIP);
+        append(DAY1, event(11, "20260301100001", "t2"));
+        run();
+        setting("skipped_events", "");
+        append(DAY1, event(11, "20260301100002", "t3"));
+        run();
+        assertThat(comments()).containsExactly("t1", "t3");
+    }
+
+    /** До смены журнала прочитаны только пропущенные события, в MS SQL ничего нет. */
+    @Test
+    void fileDisappearedWhenEverythingWasSkipped() throws IOException {
+        codes(EVENTS);
+        setting("skipped_events", SKIP);
+        append(DAY1, event(11, "20260301100000", ""));
+        run();
+        Files.delete(dir.resolve(DAY1));
+        append(DAY2, record("20260302100000", "a"));
+        run();
+        run();
+        assertThat(comments()).containsExactly("a");
+    }
+
+    /** Сверка после пересоздания: пропущенное не загружается, даже если настройку уже выключили. */
+    @Test
+    void skippedEventsAreNotTakenForMissingOnes() throws IOException {
+        for (String after : List.of(SKIP, "")) {
+            cleanDatabase();
+            restart();
+            id = "id-1";
+            codes(EVENTS);
+            Files.deleteIfExists(dir.resolve(DAY1));
+            // Начало транзакции и запись данных неотличимы ничем, кроме события
+            append(DAY1, event(11, "20260301100000", ""));
+            run();
+            setting("skipped_events", SKIP);
+            append(DAY1, event(12, "20260301100001", ""), record("20260301100002", "b"), event(11, "20260301100003", ""));
+            run();
+            assertThat(comments()).containsExactly("", "b");
+            setting("skipped_events", after);
+            id = "id-2";
+            codes(EVENTS);
+            Files.delete(dir.resolve(DAY1));
+            append(DAY1, record("20260301100000", ""), event(11, "20260301100000", ""), event(12, "20260301100001", ""),
+                    record("20260301100002", "b"), event(11, "20260301100003", ""), event(11, "20260301100004", "new"));
+            run();
+            run();
+            assertThat(comments()).as("setting: '%s'", after)
+                    .isEqualTo(after.isEmpty() ? List.of("", "b", "", "new") : List.of("", "b", ""));
+        }
+    }
+
+    /**
+     * После сокращения код 1 стал началом транзакции, а в непрочитанных записях он еще означает добавление данных:
+     * по ошибке пропустить такую запись нельзя. Когда журнал дочитан, код действует в новом значении.
+     */
+    @Test
+    void reusedCodeIsNotSkippedUntilTheJournalIsRead() throws IOException {
+        codes(CODES);
+        setting("skipped_events", SKIP);
+        append(DAY1, record("20260301100000", "a"));
+        run();
+        append(DAY1, record("20260301100001", "old meaning"));
+        Files.writeString(dir.resolve("1Cv8.lgf"), ",\r\n{4,\"_$Transaction$_.Begin\",1}", StandardOpenOption.APPEND);
+        run();
+        append(DAY1, event(1, "20260301100002", "begin"), event(2, "20260301100003", "update"));
+        run();
+        assertThat(comments()).containsExactly("a", "old meaning", "update");
+    }
+
+    @Test
+    void unknownCodeIsTransferredAndNewOneIsSkippedAtOnce() throws IOException {
+        setting("skipped_events", SKIP + "\nUnknown Event (50)");
+        append(DAY1, event(50, "20260301100000", "unknown"));
+        run();
+        Files.writeString(dir.resolve("1Cv8.lgf"), ",\r\n{4,\"_$Transaction$_.Begin\",11}", StandardOpenOption.APPEND);
+        append(DAY1, event(11, "20260301100001", "begin"), record("20260301100001", "a"));
+        run();
+        assertThat(comments()).containsExactly("unknown", "a");
+    }
+
+    /** Настоящий журнал в обоих форматах: переносится все, кроме транзакций. */
+    @Test
+    void bothFormatsSkipTheSameEvents() {
+        List<Map<String, Object>> all = load("lgd");
+        List<Map<String, Object>> expected = all.stream()
+                .filter(row -> !SKIP.contains((String) row.get("event_code"))).toList();
+        assertThat(expected).hasSizeBetween(20, all.size() - 5);
+        for (String sample : List.of("lgd", "lgf")) {
+            assertThat(load(sample, SKIP)).as(sample).isEqualTo(expected);
+        }
+    }
+
     // --- журналы, записанные самой 1С
 
     private static final String COMPARED = """
@@ -393,7 +576,12 @@ class TextJournalTest extends MssqlTestBase {
     }
 
     private List<Map<String, Object>> load(String sample) {
+        return load(sample, "");
+    }
+
+    private List<Map<String, Object>> load(String sample, String skipped) {
         cleanDatabase();
+        setting("skipped_events", skipped);
         restart();
         service.runMigration(SAMPLES.resolve(sample).toString());
         List<Map<String, Object>> rows = jdbc.queryForList(COMPARED);
@@ -446,10 +634,10 @@ class TextJournalTest extends MssqlTestBase {
         journal.update("DELETE FROM EventLog");
         String[] events = {"07:00:00 older", "10:00:00 a", "09:30:00 missed", "10:00:01 x", "10:00:01 x", "10:00:01 x",
                 "10:00:01 line\r\nend", "10:00:01 last second", "10:30:00 b", "11:00:02 c", "12:00:00 d"};
-        for (String event : events) {
+        for (String event : events) { // 12 - код того же события в этом журнале
             LocalDateTime date = LocalDateTime.parse("2026-03-01T" + event.substring(0, 8));
             journal.update("INSERT INTO EventLog (severity, date, session, transactionDate, transactionID, userCode, computerCode, "
-                            + "appCode, eventCode, comment, metadataCodes, data, dataPresentation) VALUES (1, ?, 5, 0, 0, 1, 1, 1, 1, ?, '1', '', '')",
+                            + "appCode, eventCode, comment, metadataCodes, data, dataPresentation) VALUES (1, ?, 5, 0, 0, 1, 1, 1, 12, ?, '1', '', '')",
                     LogMigrationService.toTicks(date) + 7, event.substring(9));
         }
 
@@ -507,6 +695,10 @@ class TextJournalTest extends MssqlTestBase {
 
     private static String record(String date, String rawComment) {
         return "{" + date + ",N,\r\n{0,0},1,1,1,1,1,I,\"" + rawComment + "\",1,\r\n{\"U\"},\"\",1,1,0,5,0,\r\n{0}\r\n}";
+    }
+
+    private static String event(int code, String date, String comment) {
+        return record(date, comment).replace("{0,0},1,1,1,1,1,", "{0,0},1,1,1,1," + code + ",");
     }
 
     private static List<String> comments() {
