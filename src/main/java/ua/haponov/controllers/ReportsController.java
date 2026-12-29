@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import ua.haponov.dto.reports.ReportRows;
 import ua.haponov.services.ReportService;
 
 import java.time.LocalDate;
@@ -55,6 +56,10 @@ public class ReportsController {
 
         model.addAttribute("from", from);
         model.addAttribute("to", to);
+        if (data instanceof ReportRows<?> limitedRows) {
+            data = limitedRows.rows();
+            model.addAttribute("rowLimit", limitedRows.limited() ? ReportRows.MAX_ROWS : null);
+        }
         model.addAttribute("reportData", data);
 
         return "reports/" + type + " :: report";

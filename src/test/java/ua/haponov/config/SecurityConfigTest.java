@@ -144,6 +144,33 @@ class SecurityConfigTest extends MssqlTestBase {
         assertThat(html).contains("Ошибка выполнения");
     }
 
+    @Test
+    void limitedReportWarnsOnThePage() throws Exception {
+        jdbc.update("INSERT INTO EventNames (event_id, event_code) VALUES (1, '_$Job$_.Start')");
+        jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, session_id, event_id) "
+                + "SELECT TOP (1001) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), '20260304 10:00', '20260304', "
+                + "ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 1 FROM sys.all_columns");
+        assertThat(integrationsReport()).contains("Показаны только последние").containsPattern("1.?000 строк");
+        jdbc.update("DELETE FROM EventLogSync WHERE row_id > 5");
+        assertThat(integrationsReport()).doesNotContain("Показаны только последние").contains("Выполняется");
+    }
+
+    private String integrationsReport() throws Exception {
+        return mvc.perform(get("/reports/fragment/integrations").with(httpBasic("admin", "test-password"))
+                        .param("from", "2026-03-04").param("to", "2026-03-04").param("lang", "ru"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    }
+
+    @Test
+    void pagePeriodIncludesTheWholeLastSecond() throws Exception {
+        jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, comment) VALUES "
+                + "(1, '2026-03-04T23:59:59.900', '20260304', 'last-moment'), (2, '2026-03-05T00:00:00', '20260305', 'next-day')");
+        String html = mvc.perform(get("/logs").with(httpBasic("admin", "test-password"))
+                        .param("from", "2026-03-04T00:00:00").param("to", "2026-03-04T23:59:59"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(html).contains("last-moment").doesNotContain("next-day");
+    }
+
     /** Общий статус собирается вместе с ping и diskSpace, которые всегда UP. */
     @ParameterizedTest
     @CsvSource({"UNKNOWN, 200", "DEGRADED, 200", "DOWN, 503", "UP, 200"})

@@ -50,6 +50,18 @@ class CleanupServiceTest extends MssqlTestBase {
     }
 
     @Test
+    void oldRowsWithoutEventAreDeletedToo() {
+        insert(4, 500, null);
+        insert(5, 1, null);
+        setting("cleanup_enabled", "true");
+        setting("cleanup_days", "365");
+        setting("cleanup_excluded_event_ids", "2");
+        cleanup.cleanup();
+        assertThat(jdbc.queryForList("SELECT row_id FROM EventLogSync ORDER BY row_id", Integer.class))
+                .containsExactly(2, 3, 5);
+    }
+
+    @Test
     void invalidStoredValuesDeleteNothing() {
         setting("cleanup_enabled", "true");
         setting("cleanup_days", "0");
@@ -74,7 +86,7 @@ class CleanupServiceTest extends MssqlTestBase {
         assertThat(count("EventLogSync")).isEqualTo(3);
     }
 
-    private void insert(long id, int daysAgo, int eventId) {
+    private void insert(long id, int daysAgo, Integer eventId) {
         LocalDateTime date = LocalDateTime.now().minusDays(daysAgo);
         jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, event_id) VALUES (?, ?, ?, ?)",
                 id, date, date, eventId);

@@ -45,7 +45,8 @@ public class LogService {
             String placeholders = excludedEventIds.stream()
                     .map(id -> "?")
                     .collect(Collectors.joining(","));
-            sql.append(" AND event_id NOT IN (").append(placeholders).append(")");
+            // NULL NOT IN (...) не истинно: без IS NULL записи без события не удалялись бы никогда
+            sql.append(" AND (event_id IS NULL OR event_id NOT IN (").append(placeholders).append("))");
             params.addAll(excludedEventIds);
         }
 
@@ -88,8 +89,9 @@ public class LogService {
         String countSql = "SELECT COUNT(*) FROM EventLogSync els " + getJoins() + whereClause;
         Integer totalRows = jdbcTemplate.queryForObject(countSql, Integer.class, params.toArray());
 
+        // Сортировка по дате идет по индексу; по одному row_id сервер просматривал бы таблицу с начала
         String dataSql = SELECT_LOGS + getJoins() + whereClause +
-                " ORDER BY els.row_id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+                " ORDER BY els.event_date, els.row_id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
 
         params.add((long) page * size);
         params.add(size);

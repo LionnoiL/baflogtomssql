@@ -66,7 +66,7 @@ public class LogControllerWeb {
         String textSearch = !isGuid(search) ? search : null;
 
         Map<String, Object> logsData = logService.getLogsPaged(
-                page, size, guidSearch, textSearch, from, to, computers,
+                page, size, guidSearch, textSearch, from, endOfSecond(to), computers,
                 users, sources, events, levels, metadata);
 
         model.addAttribute("bases", infoBases.all());
@@ -94,6 +94,11 @@ public class LogControllerWeb {
         model.addAttribute("totalPages", logsData.get("totalPages"));
 
         return "logs";
+    }
+
+    /** Поле ввода передает время без долей секунды, а у событий они есть: конец периода включает всю секунду. */
+    private static LocalDateTime endOfSecond(LocalDateTime time) {
+        return time.getNano() == 0 ? time.plusNanos(999_000_000) : time;
     }
 
     private boolean isGuid(String search) {

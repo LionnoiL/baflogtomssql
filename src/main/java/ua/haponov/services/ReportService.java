@@ -33,8 +33,9 @@ public class ReportService {
         }
 
         if (to != null && !to.isEmpty()) {
-            dateFilter.append(" AND event_date <= ?");
-            params.add(to + " 23:59:59");
+            // До начала следующего дня: у событий есть доли секунды, и 23:59:59.5 тоже относится к этому дню
+            dateFilter.append(" AND event_date < DATEADD(DAY, 1, CAST(? AS DATE))");
+            params.add(to);
         }
 
         return dateFilter.toString().replaceFirst(" AND", " WHERE");
@@ -77,7 +78,7 @@ public class ReportService {
         );
     }
 
-    public List<BackgroundTaskDto> getBackgroundTasks(String from, String to) {
+    public ReportRows<BackgroundTaskDto> getBackgroundTasks(String from, String to) {
         List<Object> params = new ArrayList<>();
         String filter = createDateFilter(params, from, to);
 
@@ -93,7 +94,7 @@ public class ReportService {
                       AND event_code IN ('_$Job$_.Start', '_$Job$_.Finish', '_$Job$_.Succeed', '_$Job$_.Fail',
                                          '_$Job$_.Error', '_$Job$_.Cancel', '_$Job$_.Terminate')
                 )
-                SELECT MAX(metadata_name) AS metadata_name,
+                SELECT TOP (%d) MAX(metadata_name) AS metadata_name,
                        CASE
                            WHEN MAX(CASE WHEN event_code = '_$Job$_.Error' THEN 1 END) = 1 THEN 'error'
                            WHEN MAX(CASE WHEN event_code = '_$Job$_.Fail' THEN 1 END) = 1 THEN 'fail'
@@ -110,16 +111,16 @@ public class ReportService {
                 FROM JobEvents
                 WHERE run_no > 0
                 GROUP BY session_id, run_no
-                ORDER BY start_date
-                """;
+                ORDER BY start_date DESC, session_id DESC, run_no DESC
+                """.formatted(ReportRows.FETCH_ROWS);
 
-        return jdbcTemplate.query(sql, (rs, rowNum) -> new BackgroundTaskDto(
+        return ReportRows.oldestFirst(jdbcTemplate.query(sql, (rs, rowNum) -> new BackgroundTaskDto(
                 rs.getString("metadata_name"),
                 rs.getString("status"),
                 rs.getString("start_date"),
                 rs.getString("end_date"),
                 rs.getLong("duration_sec")
-        ), params.toArray());
+        ), params.toArray()));
     }
 
     /**
@@ -170,7 +171,7 @@ public class ReportService {
         });
     }
 
-    public List<SuspicionDto> getSuspicionsReasons(String from, String to) {
+    public ReportRows<SuspicionDto> getSuspicionsReasons(String from, String to) {
         List<Integer> weekendDays = settingsService.getWeekendDays();
         String nightStart = settingsService.getNightStartTime();
         String nightEnd = settingsService.getNightEndTime();
@@ -179,7 +180,7 @@ public class ReportService {
         boolean hasNight = nightStart != null && !nightStart.isEmpty() && nightEnd != null && !nightEnd.isEmpty();
 
         if (!hasWeekends && !hasNight) {
-            return new ArrayList<>();
+            return new ReportRows<>(List.of(), false);
         }
 
         List<Object> params = new ArrayList<>();
@@ -230,18 +231,18 @@ public class ReportService {
         }
         suspicionFilter.append(")");
 
-        String sql = "SELECT user_name, event_human_name, app_name, computer_name, event_date, " +
+        String sql = "SELECT TOP (" + ReportRows.FETCH_ROWS + ") user_name, event_human_name, app_name, computer_name, event_date, " +
                 caseBuilder + " AS suspicion_reason, " +
                 "severity_name, comment, data_info FROM ViewEventLog " +
                 dateFilter + suspicionFilter +
-                " AND app_name NOT IN ('BackgroundJob') ORDER BY event_date DESC";
+                " AND app_name NOT IN ('BackgroundJob') ORDER BY event_date DESC, row_id DESC";
 
         List<Object> finalParams = new ArrayList<>();
         finalParams.addAll(caseParams);
         finalParams.addAll(params);
         finalParams.addAll(filterParams);
 
-        return jdbcTemplate.query(sql, (rs, rowNum) -> {
+        return ReportRows.newestFirst(jdbcTemplate.query(sql, (rs, rowNum) -> {
             var eventDate = rs.getTimestamp("event_date");
             String formattedDate = eventDate != null
                     ? eventDate.toLocalDateTime().format(DATE_FORMATTER)
@@ -257,7 +258,7 @@ public class ReportService {
                     rs.getString("comment"),
                     rs.getString("data_info")
             );
-        }, finalParams.toArray());
+        }, finalParams.toArray()));
     }
 
     public ChartsLoadDto getChartsLoad(String from, String to) {
@@ -352,7 +353,7 @@ public class ReportService {
         ), params.toArray());
     }
 
-    public List<AuthAuditDto> getAuthorizationAudit(String from, String to) {
+    public ReportRows<AuthAuditDto> getAuthorizationAudit(String from, String to) {
         List<Object> params = new ArrayList<>();
         String filter = createDateFilter(params, from, to);
 
@@ -365,7 +366,7 @@ public class ReportService {
                 .map(id -> "?")
                 .collect(Collectors.joining(", "));
         String sql = """
-                SELECT
+                SELECT TOP (%d)
                       l.event_date,
                       l.user_name,
                       l.computer_name,
@@ -381,14 +382,14 @@ public class ReportService {
                   	l.data_info,
                   	l.data
                   FROM ViewEventLog l
-                """ + filter +
+                """.formatted(ReportRows.FETCH_ROWS) + filter +
                 " AND  l.event_id IN (" + placeholders + ")" +
                 """
                   	AND l.app_name != 'HTTPServiceConnection'
                   ORDER BY
-                    l.event_date ASC;
+                    l.event_date DESC, l.row_id DESC;
                 """;
-        return jdbcTemplate.query(sql, (rs, rowNum) -> {
+        return ReportRows.oldestFirst(jdbcTemplate.query(sql, (rs, rowNum) -> {
             var eventDate = rs.getTimestamp("event_date");
             String formattedDate = eventDate != null
                     ? eventDate.toLocalDateTime().format(DATE_FORMATTER)
@@ -404,10 +405,10 @@ public class ReportService {
                     rs.getString("comment"),
                     DataInfoDecoder.extractValue(rs.getString("data"))
             );
-        }, params.toArray());
+        }, params.toArray()));
     }
 
-    public List<AdministrativeActionDto> getAdministrativeActions(String from, String to) {
+    public ReportRows<AdministrativeActionDto> getAdministrativeActions(String from, String to) {
         List<Object> params = new ArrayList<>();
         String filter = createDateFilter(params, from, to);
 
@@ -421,7 +422,7 @@ public class ReportService {
                 .collect(Collectors.joining(", "));
 
         String sql = """
-                SELECT
+                SELECT TOP (%d)
                     l.event_date,
                     u.user_name,
                     c.computer_name,
@@ -434,12 +435,12 @@ public class ReportService {
                 INNER JOIN EventNames en  ON l.event_id = en.event_id
                 LEFT  JOIN Computers c    ON l.computer_id = c.computer_id
                 LEFT  JOIN Applications a ON l.app_id = a.app_id
-                """
+                """.formatted(ReportRows.FETCH_ROWS)
                 + filter.replace("event_date", "l.event_date")
                 + " AND l.event_id IN (" + placeholders + ")"
-                + " ORDER BY l.event_date ASC";
+                + " ORDER BY l.event_date DESC, l.row_id DESC";
 
-        return jdbcTemplate.query(sql, (rs, rowNum) -> {
+        return ReportRows.oldestFirst(jdbcTemplate.query(sql, (rs, rowNum) -> {
             var eventDate = rs.getTimestamp("event_date");
             String formattedDate = eventDate != null
                     ? eventDate.toLocalDateTime().format(DATE_FORMATTER)
@@ -454,6 +455,6 @@ public class ReportService {
                     rs.getString("comment"),
                     rs.getString("data_info")
             );
-        }, params.toArray());
+        }, params.toArray()));
     }
 }
