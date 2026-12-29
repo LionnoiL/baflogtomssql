@@ -33,9 +33,12 @@ public class LogService {
 
     /**
      * Поиск не ждет, пока перенос зафиксирует пачку: ее строки заблокированы, и они пропускаются. READCOMMITTEDLOCK
-     * нужен, чтобы то же работало и в базе с READ_COMMITTED_SNAPSHOT.
+     * нужен, чтобы то же работало и в базе с READ_COMMITTED_SNAPSHOT. ROWLOCK - потому что пропускаются только строки:
+     * заблокированную страницу поиск ждал бы.
      */
-    private static final String SKIP_LOCKED = "READCOMMITTEDLOCK, READPAST";
+    private static final String SKIP_LOCKED = "READCOMMITTEDLOCK, READPAST, ROWLOCK";
+    /** Полный просмотр таблицы с блокировкой каждой строки в несколько раз дольше, поэтому здесь ROWLOCK нет. */
+    private static final String FULL_SCAN = "READCOMMITTEDLOCK, READPAST, INDEX(1)";
 
     // Меньше 5000 блокировок, чтобы MS SQL не блокировал таблицу целиком
     static final int DELETE_BATCH_SIZE = 4000;
@@ -222,7 +225,7 @@ public class LogService {
             if (params.size() == periodParams.size()) {
                 // Других отборов нет, просматривать придется весь период. Без подсказки (1 - кластерный индекс)
                 // сервер может искать каждую запись периода отдельно, это на порядок дольше
-                hint += ", INDEX(1)";
+                hint = FULL_SCAN;
             }
             if (hasPeriod) {
                 addRowRange(where, params, period, periodParams);

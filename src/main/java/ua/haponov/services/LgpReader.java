@@ -52,6 +52,7 @@ final class LgpReader implements AutoCloseable {
 
     private static final Pattern REDUCTION_DATA = Pattern.compile("\\{\"P\",[^\"]*\\{\"D\",\\d{14}}[^\"]*}");
     private static final byte[] PARAMETERS = "{\"P\",".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DATE = "\"D\",".getBytes(StandardCharsets.US_ASCII);
     /** С запасом: у записи о сокращении нет ни комментария, ни данных. */
     private static final int REDUCTION_LENGTH = 1024;
 
@@ -362,6 +363,9 @@ final class LgpReader implements AutoCloseable {
                 if (i >= last && channel.size() > offset + end) {
                     break;
                 }
+                if (!isDateFirst(bytes, i + PARAMETERS.length, end)) {
+                    continue; // параметры есть у миллионов записей, разбирать каждую слишком долго
+                }
                 int start = i - 1;
                 while (start >= 0 && i - start < REDUCTION_LENGTH && !LgParser.startsRecord(bytes, start, end)) {
                     start--;
@@ -381,6 +385,18 @@ final class LgpReader implements AutoCloseable {
             offset += end - kept;
         }
         return found;
+    }
+
+    /** Первое значение параметров - дата: до него могут быть только скобки, количество и переводы строк. */
+    private static boolean isDateFirst(byte[] bytes, int from, int end) {
+        int i = from;
+        while (i < end && bytes[i] != '"') {
+            if ("{,\r\n 0123456789".indexOf(bytes[i]) < 0) {
+                return false;
+            }
+            i++;
+        }
+        return i + DATE.length <= end && startsWith(bytes, i, DATE);
     }
 
     private static boolean startsWith(byte[] bytes, int from, byte[] prefix) {
