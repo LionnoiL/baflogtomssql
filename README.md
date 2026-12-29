@@ -161,9 +161,9 @@ ALTER DATABASE [Logs1C] SET AUTO_UPDATE_STATISTICS_ASYNC ON;
 ## Версія
 Яка версія встановлена, видно:
 
-*   у лозі під час запуску: `baf-log-to-mssql 1.0.0 (f4f5c56), 2026-12-29 16:40 is running.`;
+*   у лозі під час запуску: `baf-log-to-mssql 1.1.0 (f4f5c56), 2026-12-29 16:40 is running.`;
 *   унизу сторінки сервісу;
-*   у `GET /actuator/info` після входу, зокрема з логіном читача: `{"version":"1.0.0","commit":"f4f5c56","dirty":false,"buildTime":"2026-12-29T14:40:00Z"}`.
+*   у `GET /actuator/info` після входу, зокрема з логіном читача: `{"version":"1.1.0","commit":"f4f5c56","dirty":false,"buildTime":"2026-12-29T14:40:00Z"}`.
 
 `dirty: true` і позначка `modified` означають, що на момент збірки в коді були незафіксовані зміни.
 
