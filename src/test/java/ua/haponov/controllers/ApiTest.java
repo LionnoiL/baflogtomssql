@@ -141,7 +141,7 @@ class ApiTest extends MssqlTestBase {
                 }
             }
         }
-        assertThat(openToReader).containsExactlyInAnyOrder("GET /api/logs", "GET /api/bases",
+        assertThat(openToReader).containsExactlyInAnyOrder("GET /api/logs", "GET /api/bases", "GET /actuator/info",
                 "GET /api/dictionaries/all", "GET /api/dictionaries/users", "GET /api/dictionaries/event-names",
                 "GET /api/dictionaries/computers", "GET /api/dictionaries/applications", "GET /api/dictionaries/metadata",
                 "GET /api/dictionaries/severity-levels", "GET /api/dictionaries/unknown");
@@ -152,6 +152,23 @@ class ApiTest extends MssqlTestBase {
         assertThat(send("/actuator/health", ADMIN).body()).contains("components");
         assertThat(send("/actuator/health", READER).body()).contains("status").doesNotContain("components", "broken");
         assertThat(send("/actuator/health", null).body()).contains("status").doesNotContain("components", "broken");
+    }
+
+    /** По этому адресу скрипт обновления узнает, какая версия запустилась. */
+    @Test
+    void versionIsShownAfterLogin() throws Exception {
+        for (String who : List.of(ADMIN, READER)) {
+            JsonNode info = json.readTree(send("/actuator/info", who).body());
+            assertThat(info.fieldNames()).toIterable().containsExactly("version", "commit", "dirty", "buildTime");
+            assertThat(info.get("version").asText()).matches("\\d+\\.\\d+\\.\\d+");
+            assertThat(info.get("commit").asText()).matches("[0-9a-f]{7}|unknown");
+        }
+        var anonymous = send("/actuator/info", null);
+        assertThat(anonymous.statusCode()).isEqualTo(401);
+        assertThat(anonymous.body()).doesNotContain("version", "commit");
+        String version = "baf-log-to-mssql " + json.readTree(send("/actuator/info", ADMIN).body()).get("version").asText() + " (";
+        assertThat(send("/logs?base=shop", ADMIN).body()).contains(version);
+        assertThat(send("/logs?base=broken", ADMIN).body()).contains(version);
     }
 
     @Test

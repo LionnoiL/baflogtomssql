@@ -6,7 +6,7 @@
 
     <groupId>ua.haponov</groupId>
     <artifactId>baflogtomssql</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
 
     <parent>
         <groupId>org.springframework.boot</groupId>
@@ -93,10 +93,44 @@
     </dependencies>
 
         <build>
+            <!-- Имя без версии: скрипту обновления не нужно его угадывать -->
+            <finalName>baflogtomssql</finalName>
             <plugins>
+                <plugin>
+                    <groupId>io.github.git-commit-id</groupId>
+                    <artifactId>git-commit-id-maven-plugin</artifactId>
+                    <configuration>
+                        <failOnNoGitDirectory>false</failOnNoGitDirectory>
+                        <failOnUnableToExtractRepoInfo>false</failOnUnableToExtractRepoInfo>
+                        <generateGitPropertiesFile>false</generateGitPropertiesFile>
+                        <offline>true</offline>
+                        <verbose>false</verbose>
+                        <includeOnlyProperties>
+                            <includeOnlyProperty>^git.commit.id.abbrev$</includeOnlyProperty>
+                            <includeOnlyProperty>^git.dirty$</includeOnlyProperty>
+                        </includeOnlyProperties>
+                    </configuration>
+                </plugin>
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>build-info</goal>
+                            </goals>
+                            <configuration>
+                                <!-- Без .git эти свойства не заданы, коммит тогда можно указать: -Dbuild.commit=f4f5c56.
+                                     Дефис нужен, потому что незаданное свойство само по себе останавливает сборку.
+                                     Значений по умолчанию здесь быть не может: Maven подставил бы их раньше git -->
+                                <additionalProperties>
+                                    <commit>-${build.commit}</commit>
+                                    <gitCommit>-${git.commit.id.abbrev}</gitCommit>
+                                    <gitDirty>-${git.dirty}</gitDirty>
+                                </additionalProperties>
+                            </configuration>
+                        </execution>
+                    </executions>
                     <configuration>
                         <excludes>
                             <exclude>

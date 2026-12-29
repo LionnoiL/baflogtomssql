@@ -34,7 +34,8 @@ public class SecurityConfig {
 
     private static final String ADMIN = "ADMIN";
     private static final String READER = "READER";
-    private static final String[] READER_PATHS = {"/api/logs", "/api/dictionaries/**", "/api/bases"};
+    private static final String[] READER_PATHS = {"/api/logs", "/api/dictionaries/**", "/api/bases",
+            "/actuator/info"};
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {

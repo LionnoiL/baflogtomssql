@@ -22,6 +22,9 @@ app:
     interval-ms: ${CLEANUP_INTERVAL_MS:86400000}
 
 management:
+  info:
+    build:
+      enabled: false # те же сведения вместе с коммитом выводит BuildInfo
   endpoints:
     web:
       exposure:

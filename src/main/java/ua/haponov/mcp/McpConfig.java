@@ -1,5 +1,6 @@
 package ua.haponov.mcp;
 
+import ua.haponov.config.BuildInfo;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpStatelessSyncServer;
@@ -101,10 +102,10 @@ public class McpConfig {
     }
 
     @Bean(destroyMethod = "close")
-    public McpStatelessSyncServer mcpServer(HttpServletStatelessServerTransport transport, LogTools tools) {
+    public McpStatelessSyncServer mcpServer(HttpServletStatelessServerTransport transport, LogTools tools, BuildInfo build) {
         log.info("MCP server is enabled at {}.", ENDPOINT);
         return McpServer.sync(transport)
-                .serverInfo("baflogtomssql", "1.0")
+                .serverInfo("baflogtomssql", build.version())
                 .instructions(INSTRUCTIONS)
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
                 .validateToolInputs(false) // параметры проверяет LogTools: его ответы подсказывают, что исправить
