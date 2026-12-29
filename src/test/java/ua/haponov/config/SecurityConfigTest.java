@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -13,6 +14,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import ua.haponov.MssqlTestBase;
+import ua.haponov.bases.BasesHealth;
 import ua.haponov.services.CleanupService;
 import ua.haponov.services.LogMigrationService;
 
@@ -21,10 +23,13 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrlPattern;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -40,6 +45,8 @@ class SecurityConfigTest extends MssqlTestBase {
     private LogMigrationService migrationService;
     @MockBean
     private CleanupService cleanupService;
+    @MockBean(name = "bases")
+    private BasesHealth basesHealth;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -120,6 +127,16 @@ class SecurityConfigTest extends MssqlTestBase {
                         .param("from", "2026-03-04").param("to", "2026-03-04").param("lang", "ru"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertThat(html).contains("Ошибка выполнения");
+    }
+
+    /** Общий статус собирается вместе с ping и diskSpace, которые всегда UP. */
+    @ParameterizedTest
+    @CsvSource({"UNKNOWN, 200", "DEGRADED, 200", "DOWN, 503", "UP, 200"})
+    void overallHealthStatusFollowsBases(String basesStatus, int httpStatus) throws Exception {
+        when(basesHealth.health()).thenReturn(Health.status(basesStatus).build());
+        when(basesHealth.getHealth(anyBoolean())).thenCallRealMethod();
+        mvc.perform(get("/actuator/health")).andExpect(status().is(httpStatus))
+                .andExpect(jsonPath("$.status").value(basesStatus));
     }
 
     @Test
