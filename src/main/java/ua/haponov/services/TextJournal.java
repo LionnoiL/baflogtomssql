@@ -3,12 +3,9 @@ package ua.haponov.services;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -17,12 +14,8 @@ import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -51,7 +44,6 @@ final class TextJournal implements AutoCloseable {
 
     private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final int FILE_DATE_LENGTH = 14;
-    private static final Duration CLOCK_CHANGE = Duration.ofHours(1);
     private static final long MAX_BATCH_BYTES = 16 * 1024 * 1024;
 
     private final Path lgf;
@@ -65,8 +57,8 @@ final class TextJournal implements AutoCloseable {
     private int generation;
     private TextPosition position;
     private LgpReader reader;
-    /** Записи, которые уже есть в MS SQL, и их количество. */
-    private Map<String, Integer> transferred = Map.of();
+    /** Не null, пока записи сверяются с уже перенесенными. */
+    private TransferredEvents transferred;
 
     TextJournal(Path lgf, Memory memory, LocalDateTime startDate, Duration settleTime) {
         this.lgf = lgf.toAbsolutePath().normalize();
@@ -109,14 +101,14 @@ final class TextJournal implements AutoCloseable {
             // Раньше эта база переносилась из журнала SQLite
             LocalDateTime last = lastTransferred(stored, conn);
             if (moved) {
-                throw new JournalChangedException(new JournalChange(stored.sourcePath(), lgf.toString(), windowStart(last)));
+                throw new JournalChangedException(new JournalChange(stored.sourcePath(), lgf.toString(), TransferredEvents.windowStart(last)));
             }
             resync(conn, last, "the journal format has changed");
         } else {
             boolean sameJournal = isValid(moved);
             if (moved && !sameJournal) {
                 throw new JournalChangedException(
-                        new JournalChange(stored.sourcePath(), lgf.toString(), windowStart(position.lastDate())));
+                        new JournalChange(stored.sourcePath(), lgf.toString(), TransferredEvents.windowStart(position.lastDate())));
             }
             if (moved) {
                 log.info("Journal has been moved from '{}' to '{}', continuing.", stored.sourcePath(), lgf);
@@ -220,7 +212,7 @@ final class TextJournal implements AutoCloseable {
         memory.windowStart = null;
         log.warn("1C journal '{}': {}. Last transferred record is dated {}. Continuing with the records since {}; "
                         + "those already transferred are skipped, older records that were not transferred will not be loaded.",
-                lgf, reason, last, windowStart(last));
+                lgf, reason, last, TransferredEvents.windowStart(last));
         startResync(conn, last);
         SourceCleanup.discardPending(conn); // относится к прежнему журналу SQLite
         save(conn);
@@ -232,16 +224,12 @@ final class TextJournal implements AutoCloseable {
             if (files().isEmpty()) {
                 start = new TextPosition(memory.codes.journalId(), "", 0, 0, null, last, true, last);
             } else {
-                start = seek(windowStart(last), last);
+                start = seek(TransferredEvents.windowStart(last), last);
                 memory.windowStart = start;
             }
         }
         position = start;
-        transferred = loadTransferred(conn, windowStart(last));
-    }
-
-    private static LocalDateTime windowStart(LocalDateTime last) {
-        return last.truncatedTo(ChronoUnit.SECONDS).minus(CLOCK_CHANGE);
+        transferred = new TransferredEvents(last, conn);
     }
 
     private static LocalDateTime lastTransferred(SyncState stored, Connection conn) throws SQLException {
@@ -255,46 +243,6 @@ final class TextJournal implements AutoCloseable {
         // Все перенесенное уже удалила очистка MS SQL
         return stored != null && stored.maxTicks() != null
                 ? LogMigrationService.convertTicks(stored.maxTicks()) : LocalDateTime.now();
-    }
-
-    private static Map<String, Integer> loadTransferred(Connection conn, LocalDateTime from) throws SQLException {
-        Map<String, Integer> result = new HashMap<>();
-        try (PreparedStatement stmt = conn.prepareStatement(
-                "SELECT event_date, session_id, severity, comment, data_info FROM EventLogSync WHERE event_date >= ?")) {
-            stmt.setTimestamp(1, java.sql.Timestamp.valueOf(from));
-            try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) {
-                    result.merge(key(rs.getTimestamp(1).toLocalDateTime(), rs.getInt(2), rs.getInt(3),
-                            rs.getString(4), rs.getString(5)), 1, Integer::sum);
-                }
-            }
-        }
-        return result;
-    }
-
-    /** Событие в ключ не входит: при сокращении журнала 1С может начать коды событий заново. */
-    private static String key(LocalDateTime date, int session, int severity, String comment, String dataInfo) {
-        String text = (comment == null ? "" : comment) + '\0' + (dataInfo == null ? "" : dataInfo);
-        try {
-            return date.truncatedTo(ChronoUnit.SECONDS) + "|" + session + "|" + severity + "|" + HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private boolean isAlreadyTransferred(LgpReader.Record record) {
-        if (record.date().isBefore(windowStart(position.resyncDate()))) {
-            return true; // с более старыми записями сверять нечем, см. предупреждение в resync
-        }
-        String key = key(record.date(), record.session(), record.severity(), record.comment(), record.dataInfo());
-        Integer left = transferred.get(key);
-        if (left == null) {
-            return false;
-        }
-        // Одинаковые события в одну секунду бывают, поэтому пропускается столько, сколько уже перенесено
-        transferred.computeIfPresent(key, (k, count) -> count == 1 ? null : count - 1);
-        return true;
     }
 
     /** Следующие записи журнала. Пустой список - новых записей пока нет. */
@@ -330,11 +278,12 @@ final class TextJournal implements AutoCloseable {
             }
             last = record;
             boolean resync = position.resyncDate() != null;
-            if (resync && record.date().isAfter(position.resyncDate().plus(CLOCK_CHANGE))) {
+            if (resync && transferred.isAfterWindow(record.date())) {
                 resync = false; // дальше уже перенесенного быть не может
-                transferred = Map.of();
+                transferred = null;
             }
-            if (!resync || !isAlreadyTransferred(record)) {
+            if (!resync || !transferred.skip(record.date(), record.session(), record.severity(),
+                    record.comment(), record.dataInfo())) {
                 rows.add(record.toRow(++lastRowId));
                 bytes += record.end() - record.start();
             }

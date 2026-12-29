@@ -117,9 +117,10 @@ final class SourceLog implements JournalCodes, AutoCloseable {
         return queryLong("SELECT date FROM EventLog WHERE rowID = ?", rowId);
     }
 
-    /** Номер последней строки с датой раньше указанной или 0. */
-    long lastRowIdBefore(long ticks) throws SQLException {
-        return orZero(queryLong("SELECT MAX(rowID) FROM EventLog WHERE date < ?", ticks));
+    /** Номер, после которого нужно читать, чтобы получить все строки с указанной даты. */
+    long rowIdBefore(long ticks) throws SQLException {
+        Long first = queryLong("SELECT MIN(rowID) FROM EventLog WHERE date >= ?", ticks);
+        return first != null ? first - 1 : orZero(queryLong("SELECT MAX(rowID) FROM EventLog"));
     }
 
     Long maxTicksUpTo(long rowId) throws SQLException {

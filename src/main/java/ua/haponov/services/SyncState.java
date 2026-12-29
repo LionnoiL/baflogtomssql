@@ -43,7 +43,7 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
             boolean same = text == null ? stored.isSameJournal(source, conn) : stored.lastSourceRowId == 0;
             if (!same) {
                 throw new JournalChangedException(new JournalChange(stored.sourcePath, currentPath,
-                        text == null ? null : text.lastDate()));
+                        text == null ? null : TransferredEvents.windowStart(text.lastDate())));
             }
             log.info("Journal file has been moved from '{}' to '{}', continuing.", stored.sourcePath, currentPath);
         }
@@ -69,14 +69,20 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
         return state;
     }
 
-    /** Раньше база переносилась из текстового журнала: продолжаем со строк, которые новее перенесенных. */
+    /**
+     * Раньше база переносилась из текстового журнала: продолжаем за час до последней перенесенной записи.
+     * Уже перенесенное пропускает вызывающий код, в той же транзакции.
+     */
     private static SyncState afterTextJournal(SyncState state, TextPosition text, SourceLog source, Connection conn)
             throws SQLException {
         long start = text.lastDate() == null ? 0
-                : source.lastRowIdBefore(LogMigrationService.toTicks(text.lastDate().plusSeconds(1)));
+                : source.rowIdBefore(LogMigrationService.toTicks(TransferredEvents.windowStart(text.lastDate())));
         long maxTarget = Math.max(maxTargetRowId(conn), state.lastSourceRowId);
-        log.warn("The journal is now in SQLite format. Last transferred record is dated {}, continuing after row {}; "
-                + "older records that were not transferred will not be loaded.", text.lastDate(), start);
+        if (text.lastDate() != null) {
+            log.warn("The journal is now in SQLite format. Last transferred record is dated {}. Continuing with the records "
+                            + "since {}; those already transferred are skipped, older records that were not transferred "
+                            + "will not be loaded.", text.lastDate(), TransferredEvents.windowStart(text.lastDate()));
+        }
         return new SyncState(start, maxTarget - start, source.ticksAt(start), source.maxTicksUpTo(start),
                 state.generation + 1, state.sourcePath);
     }

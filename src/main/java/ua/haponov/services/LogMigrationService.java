@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -202,11 +203,15 @@ public class LogMigrationService {
     }
 
     private void migrateSqlite(String sqlitePath, SourceLog source, Connection mssqlConn) throws SQLException {
+        TextPosition text = TextPosition.load(mssqlConn);
         SyncState state = SyncState.resolve(source, sqlitePath, mssqlConn);
         journalChangeService.resolved();
         DictionarySync dictionaries = new DictionarySync(source, mssqlConn,
                 state.generation() == 0 ? DictionarySync.Matching.CODE : DictionarySync.Matching.VALUE);
         dictionaries.sync();
+        if (text != null && text.lastDate() != null) {
+            state = skipTransferred(source, state, new TransferredEvents(text.lastDate(), mssqlConn), dictionaries, mssqlConn);
+        }
         mssqlConn.commit();
         dictionaryService.refreshEventCache();
 
@@ -247,6 +252,32 @@ public class LogMigrationService {
         if (total == 0) {
             log.info("No new records found.");
         }
+    }
+
+    /**
+     * После перехода с текстового журнала переносит из начала журнала только то, чего еще нет в MS SQL.
+     * Фиксируется вместе с самим переходом: при сбое все повторится сначала.
+     */
+    private SyncState skipTransferred(SourceLog source, SyncState state, TransferredEvents transferred,
+                                      DictionarySync dictionaries, Connection mssqlConn) throws SQLException {
+        long offset = state.rowIdOffset();
+        List<SourceLog.Row> rows;
+        boolean finished = false;
+        while (!finished && !(rows = source.readAfter(state.lastSourceRowId(), batchSize)).isEmpty()) {
+            List<EventRow> events = new ArrayList<>();
+            for (SourceLog.Row row : rows) {
+                EventRow event = row.toEvent(row.rowId() + offset);
+                finished = finished || transferred.isAfterWindow(event.date());
+                if (finished || !transferred.skip(event.date(), event.session(), event.severity(), event.comment(), event.dataInfo())) {
+                    events.add(event);
+                }
+            }
+            dictionaries.ensureKnown(events);
+            insert(mssqlConn, events, dictionaries);
+            state = state.advance(rows);
+        }
+        state.save(mssqlConn);
+        return state;
     }
 
     private void migrateText(Path lgf, LocalDate startDate, Connection mssqlConn) throws SQLException, IOException {

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import ua.haponov.MssqlTestBase;
 
 import java.io.IOException;
@@ -428,6 +430,50 @@ class TextJournalTest extends MssqlTestBase {
         assertThat(comments()).startsWith(old.toArray(String[]::new)).endsWith("same second", "new").hasSize(before + 2);
         assertThat(rowIds()).doesNotHaveDuplicates();
         assertThat(jdbc.queryForObject("SELECT TOP 1 user_name FROM ViewEventLog ORDER BY row_id DESC", String.class)).isEqualTo("Иванов");
+    }
+
+    /** Те же события в журнале SQLite: перенесенные пропускаются по количеству, остальные загружаются. */
+    @Test
+    void textBaseSwitchedToSqliteFormat() throws IOException {
+        append(DAY1, record("20260301080000", "old"), record("20260301100000", "a"), record("20260301100001", "x"),
+                record("20260301100001", "x"), record("20260301100001", "line\r\nend"));
+        run();
+        assertThat(comments()).hasSize(5);
+        Files.delete(dir.resolve("1Cv8.lgf"));
+        Path file = dir.resolve("1Cv8.lgd");
+        Files.copy(SAMPLES.resolve("lgd/1Cv8.lgd"), file);
+        JdbcTemplate journal = new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:" + file));
+        journal.update("DELETE FROM EventLog");
+        String[] events = {"07:00:00 older", "10:00:00 a", "09:30:00 missed", "10:00:01 x", "10:00:01 x", "10:00:01 x",
+                "10:00:01 line\r\nend", "10:00:01 last second", "10:30:00 b", "11:00:02 c", "12:00:00 d"};
+        for (String event : events) {
+            LocalDateTime date = LocalDateTime.parse("2026-03-01T" + event.substring(0, 8));
+            journal.update("INSERT INTO EventLog (severity, date, session, transactionDate, transactionID, userCode, computerCode, "
+                            + "appCode, eventCode, comment, metadataCodes, data, dataPresentation) VALUES (1, ?, 5, 0, 0, 1, 1, 1, 1, ?, '1', '', '')",
+                    LogMigrationService.toTicks(date) + 7, event.substring(9));
+        }
+
+        run();
+        assertThat(comments()).hasSize(5);
+        assertThat(changes.current().continueFrom()).isEqualTo(LocalDateTime.of(2026, 3, 1, 9, 0, 1));
+        assertThat(changes.confirm(changes.current().currentPath())).isTrue();
+
+        // Сбой посреди сверки: все повторяется сначала
+        jdbc.execute("CREATE TRIGGER StopTransfer ON EventLogSync AFTER INSERT AS "
+                + "IF EXISTS (SELECT 1 FROM inserted WHERE comment = 'c') THROW 50000, 'stop', 1");
+        try {
+            run();
+        } finally {
+            jdbc.execute("DROP TRIGGER StopTransfer");
+        }
+        assertThat(comments()).hasSize(5);
+        restart();
+        run();
+        run();
+
+        assertThat(comments().subList(5, comments().size())).containsExactly("missed", "x", "last second", "b", "c", "d");
+        assertThat(rowIds()).doesNotHaveDuplicates();
+        assertThat(count("TextJournalState")).isZero();
     }
 
     // --- вспомогательное
