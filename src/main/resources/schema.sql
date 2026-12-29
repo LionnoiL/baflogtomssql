@@ -72,9 +72,9 @@ CREATE TABLE EventLogSync
     app_id           INT,
     metadata_id      INT,
     severity         INT,
-    comment          NVARCHAR(4000),
-    data_info        NVARCHAR(1000),
-    data             NVARCHAR(4000),
+    comment          NVARCHAR(MAX),
+    data_info        NVARCHAR(MAX),
+    data             NVARCHAR(MAX),
     search_content   NVARCHAR(MAX),
     CONSTRAINT PK_EventLogSync PRIMARY KEY CLUSTERED (row_id),
 
@@ -86,6 +86,23 @@ CREATE TABLE EventLogSync
     CONSTRAINT FK_EventLog_Severity FOREIGN KEY (severity) REFERENCES SeverityLevels (severity_id)
 ) WITH (DATA_COMPRESSION = PAGE)
     GO
+
+-- Базы, созданные прежними версиями: длинные записи журнала не помещались в эти колонки
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventLogSync') AND name = 'comment' AND max_length <> -1)
+    ALTER TABLE EventLogSync ALTER COLUMN comment NVARCHAR(MAX)
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventLogSync') AND name = 'data_info' AND max_length <> -1)
+    ALTER TABLE EventLogSync ALTER COLUMN data_info NVARCHAR(MAX)
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventLogSync') AND name = 'data' AND max_length <> -1)
+    ALTER TABLE EventLogSync ALTER COLUMN data NVARCHAR(MAX)
+GO
+
     IF NOT EXISTS
 (
     SELECT

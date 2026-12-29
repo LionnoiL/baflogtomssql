@@ -511,10 +511,13 @@ public class LogMigrationService {
      * Преобразует UUID из формата SQLite журнала регистрации 1С
      * в стандартный строковый GUID с дефисами.
      */
-    private String format1CGuid(String sqliteGuid) {
-        String rawGuid = sqliteGuid.contains(":") ? sqliteGuid.split(":")[1] : sqliteGuid;
+    static String format1CGuid(String sqliteGuid) {
+        if (sqliteGuid == null) {
+            return null;
+        }
+        String rawGuid = sqliteGuid.contains(":") ? sqliteGuid.split(":", -1)[1] : sqliteGuid;
 
-        if (rawGuid == null || rawGuid.length() != 32) {
+        if (rawGuid.length() != 32) {
             return sqliteGuid;
         }
 
