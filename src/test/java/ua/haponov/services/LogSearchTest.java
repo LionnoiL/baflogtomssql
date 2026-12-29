@@ -63,6 +63,25 @@ class LogSearchTest extends MssqlTestBase {
         assertThat(ids(page(0, 10, "x".repeat(36), null, null, null, null))).isEmpty();
     }
 
+    /** Перенос вставил строку и еще не зафиксировал пачку: поиск ее не показывает, но и не ждет. */
+    @Test
+    void searchDoesNotWaitForTheTransfer() throws Exception {
+        try (java.sql.Connection transfer = jdbc.getDataSource().getConnection();
+             java.sql.Statement stmt = transfer.createStatement()) {
+            transfer.setAutoCommit(false);
+            stmt.executeUpdate("INSERT INTO EventLogSync (row_id, event_date, transaction_date, user_id, search_content) "
+                    + "VALUES (7, '20260304 04:00', '20260304', 2, N'реализация')");
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(20), () -> {
+                assertThat(ids(page(0, 10, null, null, null, null, null))).isEqualTo("5 2 6 3 1 4");
+                assertThat(page(0, 2, null, null, DAY, null, List.of(2))).containsEntry("totalElements", 3);
+                assertThat(ids(page(0, 10, null, "реализация", DAY.minusDays(2), null, null))).isEqualTo("5 2 4");
+                assertThat(logs.findLatest(1, null, "реализация", null, null, null, null, null, null, null, null)).hasSize(1);
+            });
+            transfer.commit();
+        }
+        assertThat(ids(page(0, 10, null, null, null, null, null))).isEqualTo("5 2 6 3 7 1 4");
+    }
+
     @ParameterizedTest
     @CsvSource({"0, 10, 5 2 6 3 1 4", "0, 6, 5 2 6 3 1 4", "0, 4, 5 2 6 3", "1, 4, 1 4", "1, 6, ''", "7, 4, ''"})
     void totalIsTheSameOnEveryPage(int page, int size, String expected) {

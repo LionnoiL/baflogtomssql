@@ -7,17 +7,23 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
 /**
  * Справочники текстового журнала (1Cv8.lgf). Файл дописывается, поэтому читается только его новая часть.
- * Код может повториться: после переименования объекта или когда 1С начала коды заново. Действует последнее значение.
+ * <p>
+ * При сокращении журнала 1С (8.3.18) начинает коды заново и дописывает их в тот же файл, начиная с самого события
+ * сокращения. Поэтому значения делятся на поколения. Часть кодов 1С заново не объявляет, они действуют дальше:
+ * значение кода берется из последнего поколения, где он есть. Какие поколения относятся к читаемым сейчас записям,
+ * определяет CodeRestarts. Внутри поколения код может повториться, например после переименования объекта.
  */
 @Slf4j
 final class LgfCodes implements JournalCodes {
@@ -26,13 +32,29 @@ final class LgfCodes implements JournalCodes {
     private static final Map<String, String> TABLES = Map.of("1", "UserCodes", "2", "ComputerCodes", "3", "AppCodes",
             "4", "EventCodes", "5", "MetadataCodes");
 
+    static final String REDUCTION = "_$InfoBase$_.EventLogReduce";
+
+    private static final class Generation {
+        private final int reductionCode;
+        private final Map<String, Map<Integer, Code>> codes = new HashMap<>();
+        private final Map<Integer, Set<String>> events = new HashMap<>();
+
+        private Generation(int reductionCode) {
+            this.reductionCode = reductionCode;
+        }
+    }
+
     private final Path file;
-    private final Map<String, Map<Integer, Code>> codes = new TreeMap<>();
+    private final List<Generation> generations = new ArrayList<>();
     /** Последнее название объекта по uuid: у старого и нового кода одного объекта оно должно быть общим. */
     private final Map<String, String> names = new HashMap<>();
     private final Map<Integer, Set<String>> eventNames = new HashMap<>();
-    /** То же, но без названий, которые в еще не прочитанных записях встретиться не могут. */
-    private final Map<Integer, Set<String>> possibleEventNames = new HashMap<>();
+    /** Прежние значения элементов с кодом 1 после последнего события: если дальше сокращение, они уже из нового поколения. */
+    private final Map<String, Optional<Code>> replaced = new HashMap<>();
+    /** Поколения, к которым могут относиться читаемые сейчас записи. */
+    private int from;
+    private int to;
+    private boolean inUse;
     private String journalId;
     private long offset;
     /** Последний прочитанный элемент: если он на месте, файл только дописан. */
@@ -55,10 +77,14 @@ final class LgfCodes implements JournalCodes {
                 return false;
             }
             if (!appended) {
-                codes.clear();
+                generations.clear();
+                generations.add(new Generation(0));
+                replaced.clear();
+                from = 0;
+                to = 0;
+                inUse = false;
                 names.clear();
                 eventNames.clear();
-                possibleEventNames.clear();
                 journalId = header.journalId();
                 offset = header.length();
                 lastElement = new byte[0];
@@ -71,9 +97,42 @@ final class LgfCodes implements JournalCodes {
         return journalId;
     }
 
+    /** Сколько раз 1С начинала коды заново. */
+    int restarts() {
+        return generations.size() - 1;
+    }
+
+    /** Поколения выбраны и после этого файл не создавался заново. */
+    boolean isInUse() {
+        return inUse;
+    }
+
+    /** Может ли этот код означать сокращение, с которого начались новые коды. */
+    boolean isReductionCode(int code) {
+        return generations.stream().skip(1).anyMatch(generation -> generation.reductionCode == code);
+    }
+
+    /**
+     * Какими кодами сделаны записи, которые читаются сейчас. Если поколение точно не известно, названия берутся
+     * по последнему из возможных.
+     *
+     * @return изменились ли значения кодов
+     */
+    boolean use(int from, int to) {
+        boolean changed = this.to != to;
+        this.from = from;
+        this.to = to;
+        inUse = true;
+        return changed;
+    }
+
     @Override
     public List<Code> readCodes(String table, boolean withUuid) {
-        return codes.getOrDefault(table, Map.of()).values().stream()
+        Map<Integer, Code> codes = new TreeMap<>();
+        for (Generation generation : generations.subList(0, to + 1)) {
+            codes.putAll(generation.codes.getOrDefault(table, Map.of()));
+        }
+        return codes.values().stream()
                 .map(code -> new Code(code.code(), names.getOrDefault(table + code.uuid(), code.name()), code.uuid()))
                 .toList();
     }
@@ -83,19 +142,28 @@ final class LgfCodes implements JournalCodes {
         return eventNames.getOrDefault(code, Set.of());
     }
 
-    /**
-     * Что код может означать в записях, которые читаются сейчас. После сокращения 1С начинает коды заново, и по старым
-     * записям не видно, какое из значений верное. Поэтому возвращаются все, пока журнал не прочитан до конца.
-     */
+    /** Что код может означать в записях, которые читаются сейчас. Обычно значение одно; пусто - число неизвестно. */
     Set<String> possibleEventNames(int code) {
-        return possibleEventNames.getOrDefault(code, Set.of());
+        Set<String> names = new LinkedHashSet<>();
+        for (int last = from; last <= to; last++) {
+            for (int i = last; i >= 0; i--) {
+                Set<String> meanings = generations.get(i).events.get(code);
+                if (meanings != null) {
+                    names.addAll(meanings);
+                    break;
+                }
+            }
+        }
+        return names;
     }
 
     /** Все записи прочитаны: в следующих действуют только последние значения кодов. */
     void allRecordsRead() {
-        for (Set<String> meanings : possibleEventNames.values()) {
-            while (meanings.size() > 1) {
-                meanings.remove(meanings.iterator().next());
+        for (Generation generation : generations) {
+            for (Set<String> meanings : generation.events.values()) {
+                while (meanings.size() > 1) {
+                    meanings.remove(meanings.iterator().next());
+                }
             }
         }
     }
@@ -146,16 +214,45 @@ final class LgfCodes implements JournalCodes {
         if (hasUuid && !uuid.equals(DictionarySync.EMPTY_UUID)) {
             names.put(table + uuid, parser.string(name));
         }
-        codes.computeIfAbsent(table, t -> new TreeMap<>())
-                .put(code, new Code(code, parser.string(name), uuid));
+        Code value = new Code(code, parser.string(name), uuid);
         if (table.equals("EventCodes")) {
-            String event = DictionarySync.eventName(new Code(code, parser.string(name), null));
-            for (Map<Integer, Set<String>> known : List.of(eventNames, possibleEventNames)) {
-                Set<String> meanings = known.computeIfAbsent(code, k -> new LinkedHashSet<>());
-                meanings.remove(event); // последнее значение должно быть в конце
-                meanings.add(event == null ? DictionarySync.unknownEvent(code) : event);
+            addEvent(value);
+        } else {
+            Code previous = put(generations.get(restarts()), table, value);
+            if (code == 1) {
+                replaced.putIfAbsent(table, Optional.ofNullable(previous));
             }
         }
+    }
+
+    private void addEvent(Code event) {
+        String name = DictionarySync.eventName(event);
+        if (REDUCTION.equals(name) && eventNames.containsKey(event.code())) {
+            startGeneration(event.code());
+        }
+        replaced.clear();
+        put(generations.get(restarts()), "EventCodes", event);
+        String known = name == null ? DictionarySync.unknownEvent(event.code()) : name;
+        for (Map<Integer, Set<String>> names : List.of(eventNames, generations.get(restarts()).events)) {
+            Set<String> meanings = names.computeIfAbsent(event.code(), k -> new LinkedHashSet<>());
+            meanings.remove(known); // последнее значение должно быть в конце
+            meanings.add(known);
+        }
+    }
+
+    /** Пользователь, компьютер и приложение самой записи о сокращении стоят в файле перед ее событием. */
+    private void startGeneration(int reductionCode) {
+        Generation previous = generations.get(restarts());
+        Generation next = new Generation(reductionCode);
+        replaced.forEach((table, old) -> {
+            put(next, table, previous.codes.get(table).get(1));
+            old.ifPresentOrElse(value -> put(previous, table, value), () -> previous.codes.get(table).remove(1));
+        });
+        generations.add(next);
+    }
+
+    private static Code put(Generation generation, String table, Code code) {
+        return generation.codes.computeIfAbsent(table, t -> new HashMap<>()).put(code.code(), code);
     }
 
     private static int nextLine(byte[] bytes, int pos) {

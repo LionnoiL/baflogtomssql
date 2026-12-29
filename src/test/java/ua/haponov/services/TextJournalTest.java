@@ -2,6 +2,8 @@ package ua.haponov.services;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -20,6 +22,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -541,6 +544,165 @@ class TextJournalTest extends MssqlTestBase {
         for (String sample : List.of("lgd", "lgf")) {
             assertThat(load(sample, SKIP)).as(sample).isEqualTo(expected);
         }
+    }
+
+    // --- коды начались заново после сокращения журнала
+
+    /** Как в журнале сервера 1С: заново объявлены и события, и пользователи, и приложения. */
+    private static final String OLD_CODES = """
+            {1,u-old,"Старый",1},
+            {2,"PC-1",1},
+            {3,"Designer",1},
+            {4,"_$Session$_.AuthenticationError",1},
+            {4,"_$Data$_.New",2},
+            {4,"_$InfoBase$_.DBConfigUpdateStart",4},
+            {4,"_$Transaction$_.Begin",5},
+            {4,"_$Transaction$_.Commit",6},
+            {5,m-1,"Справочник.Товары",1}""".replace("\n", "\r\n");
+    private static final String NEW_CODES = """
+            ,
+            {1,u-new,"Новый",1},
+            {3,"1CV8C",1},
+            {4,"_$InfoBase$_.EventLogReduce",1},
+            {13,1,1},
+            {4,"_$Transaction$_.Begin",4},
+            {4,"_$Transaction$_.Commit",5},
+            {4,"_$Session$_.Finish",6}""".replace("\n", "\r\n");
+    /** Ошибка аутентификации с тем же кодом 1, что и сокращение после нее. */
+    private static final String[] OLD_RECORDS = {
+            event(1, "20260301100000", "auth error").replace("{\"U\"}", "{\"P\",\r\n{6,\r\n{\"S\",\"x\"}\r\n}\r\n}"),
+            event(4, "20260301100001", "config"), event(5, "20260301100002", ""), event(2, "20260301100003", "old data"),
+            event(6, "20260301100004", "")};
+    private static final String[] NEW_RECORDS = {
+            event(4, "20260302100001", ""), event(2, "20260302100002", "new data"), event(5, "20260302100003", ""),
+            event(6, "20260302100004", "finish")};
+
+    private static String reduction(String date) {
+        return event(1, date, "reduced").replace("{\"U\"}", "{\"P\",\r\n{\r\n{\"D\",20260201000000}\r\n}\r\n}");
+    }
+
+    private static List<String> named() {
+        return jdbc.queryForList("SELECT CONCAT(l.comment, '|', e.event_code, '|', u.user_name, '|', a.app_name) FROM EventLogSync l "
+                + "JOIN EventNames e ON e.event_id = l.event_id JOIN Users u ON u.user_id = l.user_id "
+                + "JOIN Applications a ON a.app_id = l.app_id ORDER BY l.row_id", String.class);
+    }
+
+    private static final List<String> NAMED = List.of("auth error|_$Session$_.AuthenticationError|Старый|Designer",
+            "config|_$InfoBase$_.DBConfigUpdateStart|Старый|Designer", "old data|_$Data$_.New|Старый|Designer",
+            "reduced|_$InfoBase$_.EventLogReduce|Новый|1CV8C", "new data|_$Data$_.New|Новый|1CV8C",
+            "finish|_$Session$_.Finish|Новый|1CV8C");
+
+    @Test
+    void recordsBeforeReductionKeepTheirNames(CapturedOutput output) throws IOException {
+        codes(OLD_CODES + NEW_CODES);
+        setting("skipped_events", SKIP);
+        append(DAY1, OLD_RECORDS);
+        append(DAY1, reduction("20260301120000"));
+        append(DAY1, NEW_RECORDS);
+        run();
+        assertThat(named()).isEqualTo(NAMED);
+        assertThat(output).contains("Skipped 4 records").doesNotContain("place of some restarts is unknown");
+    }
+
+    /** Остановка в любом месте, в том числе с перезапуском сервиса: граница не теряется. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundarySurvivesRestartAnywhere(boolean savedByOlderVersion) throws IOException {
+        List<String> all = new ArrayList<>(List.of(OLD_RECORDS));
+        all.add(reduction("20260301120000"));
+        all.addAll(List.of(NEW_RECORDS));
+        for (int stop = 1; stop <= all.size(); stop++) {
+            cleanDatabase();
+            setting("skipped_events", SKIP);
+            restart();
+            Files.deleteIfExists(dir.resolve(DAY1));
+            // Пока сокращения нет, нет и новых кодов
+            codes(stop <= OLD_RECORDS.length ? OLD_CODES : OLD_CODES + NEW_CODES);
+            append(DAY1, all.subList(0, stop).toArray(String[]::new));
+            run();
+            restart();
+            if (savedByOlderVersion) {
+                jdbc.update("UPDATE TextJournalState SET code_generation = NULL");
+            }
+            if (stop < all.size()) {
+                codes(OLD_CODES + NEW_CODES);
+                append(DAY1, all.subList(stop, all.size()).toArray(String[]::new));
+            }
+            run();
+            assertThat(named()).as("stop after %d", stop).isEqualTo(NAMED);
+        }
+    }
+
+    /** 1С пишет новые коды раньше самой записи о сокращении: пока ее нет, читать дальше нельзя. */
+    @Test
+    void readingWaitsForTheReductionRecord() throws IOException {
+        codes(OLD_CODES);
+        append(DAY1, OLD_RECORDS[0]);
+        run();
+        service.settleTime = Duration.ofHours(1);
+        codes(OLD_CODES + NEW_CODES);
+        append(DAY1, OLD_RECORDS[1]);
+        run();
+        run();
+        assertThat(count("EventLogSync")).isEqualTo(1);
+        append(DAY1, OLD_RECORDS[3]);
+        append(DAY1, reduction("20260301120000"));
+        append(DAY1, NEW_RECORDS[1], NEW_RECORDS[3]);
+        run();
+        assertThat(named()).isEqualTo(NAMED);
+    }
+
+    /** Более старую запись о сокращении 1С удалила: до следующей известной границы названия неоднозначны. */
+    @Test
+    void lostReductionRecordMakesOlderCodesAmbiguous(CapturedOutput output) throws IOException {
+        codes(OLD_CODES + NEW_CODES + ",\r\n{4,\"_$InfoBase$_.EventLogReduce\",1},\r\n{4,\"_$Session$_.Start\",4}");
+        setting("skipped_events", SKIP);
+        append(DAY1, event(4, "20260301100001", "begin or config"), event(5, "20260301100002", "transaction"));
+        append(DAY1, reduction("20260301120000"));
+        append(DAY1, event(4, "20260302100001", "start"), event(5, "20260302100003", ""));
+        run();
+        assertThat(comments()).containsExactly("begin or config", "reduced", "start");
+        assertThat(output).contains("place of some restarts is unknown");
+        restart();
+        append(DAY1, event(4, "20260302100005", "start"), event(5, "20260302100005", ""));
+        run();
+        assertThat(comments()).containsExactly("begin or config", "reduced", "start", "start");
+    }
+
+    /** Такую запись 8.3.18 оставила на месте прежней записи о сокращении. */
+    @Test
+    void emptyRecordLeftByRepeatedReductionIsSkipped(CapturedOutput output) throws IOException {
+        append(DAY1, record("20260301100000", "a"), "{00010101000000,N,\r\n{0,0},0,0,0,0,0,E,\"\",0,\r\n{\"U\"},\"\",0,0,0,0,0,\r\n{0}\r\n}",
+                record("20260301100001", "b"));
+        run();
+        assertThat(comments()).containsExactly("a", "b");
+        assertThat(output).contains("Skipped an empty record");
+    }
+
+    @Test
+    void reductionsWithoutNewCodes(CapturedOutput output) throws IOException {
+        codes(OLD_CODES + NEW_CODES);
+        setting("skipped_events", SKIP);
+        append(DAY1, reduction("20260301100000"), event(4, "20260301100001", "begin or config"));
+        append(DAY1, reduction("20260301120000"), event(5, "20260301120001", ""));
+        run();
+        assertThat(comments()).containsExactly("reduced", "begin or config", "reduced");
+        assertThat(output).contains("place of some restarts is unknown");
+    }
+
+    /** 8.3.18: сеанс конфигуратора, сократившего журнал, начат со старыми кодами уже в новом файле. */
+    @Test
+    void journalReducedBy1C() {
+        service.runMigration(SAMPLES.resolve("p18reduced").toString());
+        List<String> events = jdbc.queryForList("SELECT e.event_code FROM EventLogSync l JOIN EventNames e "
+                + "ON e.event_id = l.event_id ORDER BY l.row_id", String.class);
+        assertThat(events).startsWith("_$Session$_.Authentication", "_$Session$_.Start", "_$InfoBase$_.DBConfigUpdateStart");
+        assertThat(events.subList(events.size() - 16, events.size())).containsExactly(
+                "_$Session$_.Authentication", "_$Session$_.Start", "_$InfoBase$_.EventLogReduce", "_$Session$_.Finish",
+                "_$Session$_.Authentication", "_$Session$_.Start", "БафлогТест.Событие", "БафлогТест.Событие",
+                "БафлогТест.Событие", "_$Session$_.Finish", "_$Session$_.Authentication", "_$Session$_.Start",
+                "БафлогТест.Событие", "БафлогТест.Событие", "БафлогТест.Событие", "_$Session$_.Finish");
+        assertThat(events.stream().filter("_$InfoBase$_.EventLogReduce"::equals)).hasSize(1);
     }
 
     // --- журналы, записанные самой 1С

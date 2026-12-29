@@ -12,9 +12,13 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntPredicate;
+import java.util.regex.Pattern;
 
 /**
  * Последовательное чтение одного файла .lgp. В памяти держится только текущая часть файла.
@@ -28,6 +32,11 @@ final class LgpReader implements AutoCloseable {
                   int metadataCode, int severity, String comment, String dataInfo, String data,
                   LocalDateTime transactionDate, int transactionId, int session) {
 
+        /** Похожа ли запись на сокращение журнала; у входа, у которого может быть тот же код, параметры - строки. */
+        boolean isReduction() {
+            return data.startsWith("{\"P\",") && REDUCTION_DATA.matcher(data).matches();
+        }
+
         EventRow toRow(long rowId) {
             return new EventRow(rowId, date, userCode, eventCode, computerCode, appCode, metadataCode, severity,
                     comment, dataInfo, data, transactionDate, transactionId, session);
@@ -40,6 +49,11 @@ final class LgpReader implements AutoCloseable {
     private static final int SEARCH_FROM = 4 * 1024 * 1024;
     private static final int MAX_HEADER = 200;
     private static final int STATUS_POSITION = 16;
+
+    private static final Pattern REDUCTION_DATA = Pattern.compile("\\{\"P\",[^\"]*\\{\"D\",\\d{14}}[^\"]*}");
+    private static final byte[] PARAMETERS = "{\"P\",".getBytes(StandardCharsets.US_ASCII);
+    /** С запасом: у записи о сокращении нет ни комментария, ни данных. */
+    private static final int REDUCTION_LENGTH = 1024;
 
     private static final AtomicBoolean METADATA_REPORTED = new AtomicBoolean();
 
@@ -326,6 +340,51 @@ final class LgpReader implements AutoCloseable {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * Начала записей о сокращении журнала. Единственный параметр такой записи - дата, до которой сокращен журнал.
+     * Ищется сразу по байтам, без разбора остальных записей: просматривать приходится весь журнал.
+     */
+    List<Long> findReductions(long from, IntPredicate isReductionCode) throws IOException {
+        List<Long> found = new ArrayList<>();
+        byte[] bytes = new byte[4 * 1024 * 1024];
+        long offset = Math.max(from, firstRecordOffset);
+        int kept = 0;
+        int read;
+        while ((read = channel.read(ByteBuffer.wrap(bytes, kept, bytes.length - kept), offset + kept)) > 0) {
+            int end = kept + read;
+            int last = Math.max(end - REDUCTION_LENGTH, 0); // начало из остатка будет проверено вместе с продолжением
+            for (int i = 0; i < end - PARAMETERS.length; i++) {
+                if (bytes[i + 2] != 'P' || !startsWith(bytes, i, PARAMETERS)) {
+                    continue;
+                }
+                if (i >= last && channel.size() > offset + end) {
+                    break;
+                }
+                int start = i - 1;
+                while (start >= 0 && i - start < REDUCTION_LENGTH && !LgParser.startsRecord(bytes, start, end)) {
+                    start--;
+                }
+                if (start < 0 || i - start >= REDUCTION_LENGTH) {
+                    continue;
+                }
+                seek(offset + start);
+                Record record = next();
+                if (record != null && record.start() == offset + start && record.isReduction()
+                        && isReductionCode.test(record.eventCode()) && (found.isEmpty() || found.get(found.size() - 1) < record.start())) {
+                    found.add(record.start());
+                }
+            }
+            kept = Math.min(end, 2 * REDUCTION_LENGTH);
+            System.arraycopy(bytes, end - kept, bytes, 0, kept);
+            offset += end - kept;
+        }
+        return found;
+    }
+
+    private static boolean startsWith(byte[] bytes, int from, byte[] prefix) {
+        return Arrays.equals(bytes, from, from + prefix.length, prefix, 0, prefix.length);
     }
 
     @Override

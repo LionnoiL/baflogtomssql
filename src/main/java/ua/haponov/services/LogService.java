@@ -31,6 +31,12 @@ public class LogService {
             "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor, " +
             "els.data_key as data, en.event_code as eventCode, els.severity as severityId, els.session_id as session, els.transaction_id as transactionId ";
 
+    /**
+     * Поиск не ждет, пока перенос зафиксирует пачку: ее строки заблокированы, и они пропускаются. READCOMMITTEDLOCK
+     * нужен, чтобы то же работало и в базе с READ_COMMITTED_SNAPSHOT.
+     */
+    private static final String SKIP_LOCKED = "READCOMMITTEDLOCK, READPAST";
+
     // Меньше 5000 блокировок, чтобы MS SQL не блокировал таблицу целиком
     static final int DELETE_BATCH_SIZE = 4000;
 
@@ -144,7 +150,7 @@ public class LogService {
         List<Object> params = new ArrayList<>();
         addPeriod(where, params, from, to);
         params.add(rows);
-        List<LocalDateTime> dates = jdbcTemplate.queryForList("SELECT els.event_date FROM EventLogSync els" + where
+        List<LocalDateTime> dates = jdbcTemplate.queryForList("SELECT els.event_date FROM EventLogSync els WITH (" + SKIP_LOCKED + ")" + where
                 + " ORDER BY els.event_date DESC OFFSET ? ROWS FETCH NEXT 1 ROWS ONLY", LocalDateTime.class, params.toArray());
         return dates.isEmpty() ? null : dates.get(0);
     }
@@ -164,7 +170,7 @@ public class LogService {
         params.add(offset);
         params.add(size);
         List<Log> logs = jdbcTemplate.query(SELECT_LOGS + "FROM (SELECT els.row_id" + filter.from() + order
-                        + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) page INNER LOOP JOIN EventLogSync els ON els.row_id = page.row_id "
+                        + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) page INNER LOOP JOIN EventLogSync els WITH (" + SKIP_LOCKED + ") ON els.row_id = page.row_id "
                         + getJoins() + order + filter.option(),
                 new BeanPropertyRowMapper<>(Log.class), params.toArray());
         for (Log log : logs) {
@@ -207,7 +213,7 @@ public class LogService {
             params.add(guid);
         }
 
-        String hint = "";
+        String hint = SKIP_LOCKED;
         String option = "";
         if (search != null && !search.isBlank()) {
             // Просмотр не должен занимать все ядра сервера, на котором работает и 1С. План составляется заново:
@@ -216,7 +222,7 @@ public class LogService {
             if (params.size() == periodParams.size()) {
                 // Других отборов нет, просматривать придется весь период. Без подсказки (1 - кластерный индекс)
                 // сервер может искать каждую запись периода отдельно, это на порядок дольше
-                hint = " WITH (INDEX(1)) ";
+                hint += ", INDEX(1)";
             }
             if (hasPeriod) {
                 addRowRange(where, params, period, periodParams);
@@ -225,7 +231,7 @@ public class LogService {
             where.append(" AND UPPER(els.search_content) COLLATE Latin1_General_BIN2 LIKE UPPER(?) COLLATE Latin1_General_BIN2 ");
             params.add("%" + search + "%");
         }
-        return new Filter(" FROM EventLogSync els" + hint + where, params, option);
+        return new Filter(" FROM EventLogSync els WITH (" + hint + ")" + where, params, option);
     }
 
     /**
@@ -235,7 +241,7 @@ public class LogService {
      */
     private void addRowRange(StringBuilder where, List<Object> params, String period, List<Object> periodParams) {
         long[] range = jdbcTemplate.queryForObject(
-                "SELECT ISNULL(MIN(els.row_id), 0), ISNULL(MAX(els.row_id), -1), COUNT(*) FROM EventLogSync els" + period,
+                "SELECT ISNULL(MIN(els.row_id), 0), ISNULL(MAX(els.row_id), -1), COUNT(*) FROM EventLogSync els WITH (" + SKIP_LOCKED + ")" + period,
                 (rs, rowNum) -> new long[]{rs.getLong(1), rs.getLong(2)}, periodParams.toArray());
         where.append(" AND els.row_id BETWEEN ? AND ? ");
         params.add(range[0]);

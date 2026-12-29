@@ -32,6 +32,9 @@ final class TextJournal implements AutoCloseable {
     /** Состояние между циклами. Его потеря при перезапуске не влияет на результат. */
     static final class Memory {
         private final LgfCodes codes;
+        private final CodeRestarts restarts;
+        /** Где остановилось чтение: границы поколений кодов найдены для этого места. */
+        private TextPosition readTo;
         private String switchFrom;
         private long switchSize;
         private long switchSince;
@@ -43,6 +46,7 @@ final class TextJournal implements AutoCloseable {
 
         Memory(Path lgf) {
             this.codes = new LgfCodes(lgf);
+            this.restarts = new CodeRestarts(lgf.toAbsolutePath().normalize().getParent(), codes);
         }
     }
 
@@ -50,6 +54,8 @@ final class TextJournal implements AutoCloseable {
     private static final int FILE_DATE_LENGTH = 14;
     /** Во сколько раз больше записей, чем переносится за один раз, можно прочитать, если остальные пропускаются. */
     static final int READ_LIMIT = 20;
+    /** Более ранние даты не помещаются в тип DATETIME, который нужен вычисляемым колонкам MS SQL. */
+    private static final int MIN_YEAR = 1753;
     private static final long MAX_BATCH_BYTES = 16 * 1024 * 1024;
 
     private final Path lgf;
@@ -64,6 +70,8 @@ final class TextJournal implements AutoCloseable {
     private TextPosition position;
     private LgpReader reader;
     private boolean codesChanged;
+    /** Позиция сдвинута назад для сверки. */
+    private boolean returned;
     /** Не null, пока записи сверяются с уже перенесенными. */
     private TransferredEvents transferred;
 
@@ -95,6 +103,8 @@ final class TextJournal implements AutoCloseable {
         memory.codes.refresh();
         TransferredEvents unfinished = memory.unfinished;
         TextPosition unfinishedAt = memory.unfinishedAt;
+        TextPosition readTo = memory.readTo;
+        memory.readTo = null;
         memory.unfinished = null; // при ошибке в этом цикле сверку придется начать сначала
         SyncState stored = SyncState.load(conn);
         position = TextPosition.load(conn);
@@ -145,9 +155,26 @@ final class TextJournal implements AutoCloseable {
                 startResync(conn, position.resyncDate()); // прошлый раз сверка не закончилась
             }
         }
+        if (position != null && (readTo == null || !position.isSamePlace(readTo))) {
+            memory.restarts.forget();
+        }
+        locateCodes();
         if (stored == null || moved || stored.sourcePath() == null) {
             save(conn);
         }
+    }
+
+    /** @return можно ли читать дальше: известно, какими кодами сделаны следующие записи */
+    private boolean locateCodes() throws IOException {
+        if (position == null || memory.restarts.isLocated()) {
+            return true;
+        }
+        if (!memory.restarts.locate(position, files(), position.codes(), returned, settleTime)) {
+            return false;
+        }
+        returned = false;
+        codesChanged = true;
+        return true;
     }
 
     /**
@@ -219,7 +246,7 @@ final class TextJournal implements AutoCloseable {
 
     private static TextPosition after(TextPosition start, LgpReader file, LgpReader.Record record) throws IOException {
         return record == null ? start : new TextPosition(start.journalId(), start.file(), record.end(), record.start(),
-                file.hash(record.start(), record.end()), start.lastDate(), false, start.resyncDate());
+                file.hash(record.start(), record.end()), start.lastDate(), false, start.resyncDate(), start.codes());
     }
 
     private void resync(Connection conn, LocalDateTime last, String reason) throws SQLException, IOException {
@@ -237,13 +264,17 @@ final class TextJournal implements AutoCloseable {
         TextPosition start = memory.windowStart;
         if (start == null || !last.equals(start.resyncDate()) || !Files.exists(dir.resolve(start.file()))) {
             if (files().isEmpty()) {
-                start = new TextPosition(memory.codes.journalId(), "", 0, 0, null, last, true, last);
+                start = new TextPosition(memory.codes.journalId(), "", 0, 0, null, last, true, last, null);
             } else {
                 start = seek(TransferredEvents.windowStart(last), last);
                 memory.windowStart = start;
             }
         }
-        position = start;
+        // В новом журнале коды другие, а в прежнем поколение точно не новее сохраненного
+        boolean sameCodes = position != null && position.codes() != null && position.journalId().equals(memory.codes.journalId());
+        position = sameCodes ? start.withCodes(position.codes()) : start;
+        returned = true;
+        memory.restarts.forget();
         transferred = new TransferredEvents(last, conn);
     }
 
@@ -271,6 +302,9 @@ final class TextJournal implements AutoCloseable {
         long bytes = 0;
         long read = 0;
         LgpReader.Record last = null;
+        if (!locateCodes()) {
+            return rows;
+        }
         while (position != null && rows.size() < limit && bytes < MAX_BATCH_BYTES && read < (long) limit * READ_LIMIT) {
             if (reader == null && !openCurrent()) {
                 break;
@@ -291,7 +325,7 @@ final class TextJournal implements AutoCloseable {
                         if (!reader.hasTail()) {
                             position = position.withAtEnd();
                             if (next == null) {
-                                memory.codes.allRecordsRead();
+                                memory.restarts.allRecordsRead();
                             }
                         }
                         break;
@@ -306,6 +340,31 @@ final class TextJournal implements AutoCloseable {
             }
             // После чтения записей: значения справочников 1С пишет раньше, чем записи с ними
             codesChanged |= memory.codes.refresh();
+            if (!memory.restarts.isLocated()) {
+                // Коды только что начались заново: прочитанное могло быть сделано и новыми
+                reader.seek(Math.max(position.offset(), reader.firstRecordOffset()));
+                if (last != null || !locateCodes()) {
+                    break;
+                }
+                continue;
+            }
+            int sameCodes = 0;
+            while (sameCodes < records.size() && !memory.restarts.isNext(position.file(), records.get(sameCodes))) {
+                sameCodes++;
+            }
+            if (sameCodes == 0) {
+                if (last != null) {
+                    reader.seek(position.offset());
+                    break; // в пачке все записи должны быть с одними кодами
+                }
+                memory.restarts.start();
+                codesChanged = true;
+                sameCodes = 1;
+            }
+            if (sameCodes < records.size()) {
+                records = records.subList(0, sameCodes);
+                reader.seek(records.get(sameCodes - 1).end());
+            }
             read += records.size();
             last = records.get(records.size() - 1);
             LocalDateTime lastDate = position.lastDate();
@@ -322,11 +381,14 @@ final class TextJournal implements AutoCloseable {
                 lastDate = lastDate == null || record.date().isAfter(lastDate) ? record.date() : lastDate;
             }
             position = new TextPosition(position.journalId(), position.file(), last.end(), last.start(), null,
-                    lastDate, false, transferred == null ? null : position.resyncDate());
+                    lastDate, false, transferred == null ? null : position.resyncDate(), position.codes());
         }
         if (last != null) {
             position = new TextPosition(position.journalId(), position.file(), last.end(), last.start(),
-                    reader.hash(last.start(), last.end()), position.lastDate(), false, position.resyncDate());
+                    reader.hash(last.start(), last.end()), position.lastDate(), false, position.resyncDate(), position.codes());
+        }
+        if (position != null && memory.restarts.isLocated()) {
+            position = position.withCodes(memory.restarts.from());
         }
         return rows;
     }
@@ -343,6 +405,11 @@ final class TextJournal implements AutoCloseable {
     }
 
     private boolean isNew(EventRow row, EventFilter filter) {
+        if (row.date().getYear() < MIN_YEAR) {
+            log.warn("Skipped an empty record dated {} in the journal file '{}': 1C leaves such records after a repeated reduction.",
+                    row.date(), position.file());
+            return false;
+        }
         Set<String> names = memory.codes.possibleEventNames(row.eventCode());
         if (transferred != null && transferred.contains(row, memory.codes.eventNames(row.eventCode()))) {
             return false;
@@ -389,8 +456,10 @@ final class TextJournal implements AutoCloseable {
 
     private void switchTo(String next) throws IOException {
         close();
+        Integer codes = position.codes();
         log.info("Journal file {} is finished, continuing with {}.", position.file(), next);
         position = TextPosition.startOf(position.journalId(), next, position.lastDate(), position.resyncDate());
+        position = codes == null ? position : position.withCodes(codes);
     }
 
     /**
@@ -468,6 +537,7 @@ final class TextJournal implements AutoCloseable {
     void finished() {
         memory.unfinished = transferred;
         memory.unfinishedAt = position;
+        memory.readTo = position;
     }
 
     TextPosition position() {

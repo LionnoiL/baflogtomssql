@@ -18,16 +18,21 @@ import java.util.Objects;
  * @param lastDate   наибольшее время перенесенных записей
  * @param atEnd      файл был дочитан до конца
  * @param resyncDate не null, пока записи после восстановления сверяются с уже перенесенными
+ * @param codes      первое поколение кодов, к которому могут относиться следующие записи; null - неизвестно
  */
 record TextPosition(String journalId, String file, long offset, long lastStart, String lastHash,
-                    LocalDateTime lastDate, boolean atEnd, LocalDateTime resyncDate) {
+                    LocalDateTime lastDate, boolean atEnd, LocalDateTime resyncDate, Integer codes) {
 
     static TextPosition startOf(String journalId, String file, LocalDateTime lastDate, LocalDateTime resyncDate) {
-        return new TextPosition(journalId, file, 0, 0, null, lastDate, false, resyncDate);
+        return new TextPosition(journalId, file, 0, 0, null, lastDate, false, resyncDate, null);
     }
 
     TextPosition withAtEnd() {
-        return new TextPosition(journalId, file, offset, lastStart, lastHash, lastDate, true, resyncDate);
+        return new TextPosition(journalId, file, offset, lastStart, lastHash, lastDate, true, resyncDate, codes);
+    }
+
+    TextPosition withCodes(int codes) {
+        return new TextPosition(journalId, file, offset, lastStart, lastHash, lastDate, atEnd, resyncDate, codes);
     }
 
     boolean isSamePlace(TextPosition other) {
@@ -38,10 +43,11 @@ record TextPosition(String journalId, String file, long offset, long lastStart, 
     static TextPosition load(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT journal_id, file_name, file_offset, last_start, last_hash, "
-                     + "last_date, at_end, resync_date FROM TextJournalState WHERE id = 1")) {
+                     + "last_date, at_end, resync_date, code_generation FROM TextJournalState WHERE id = 1")) {
             return rs.next()
                     ? new TextPosition(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getString(5),
-                    rs.getObject(6, LocalDateTime.class), rs.getBoolean(7), rs.getObject(8, LocalDateTime.class))
+                    rs.getObject(6, LocalDateTime.class), rs.getBoolean(7), rs.getObject(8, LocalDateTime.class),
+                    rs.getObject(9, Integer.class))
                     : null;
         }
     }
@@ -49,7 +55,7 @@ record TextPosition(String journalId, String file, long offset, long lastStart, 
     void save(Connection conn) throws SQLException {
         delete(conn);
         try (PreparedStatement stmt = conn.prepareStatement("INSERT INTO TextJournalState (id, journal_id, file_name, "
-                + "file_offset, last_start, last_hash, last_date, at_end, resync_date) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                + "file_offset, last_start, last_hash, last_date, at_end, resync_date, code_generation) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
             stmt.setString(1, journalId);
             stmt.setString(2, file);
             stmt.setLong(3, offset);
@@ -58,6 +64,7 @@ record TextPosition(String journalId, String file, long offset, long lastStart, 
             stmt.setObject(6, lastDate, java.sql.Types.TIMESTAMP);
             stmt.setBoolean(7, atEnd);
             stmt.setObject(8, resyncDate, java.sql.Types.TIMESTAMP);
+            stmt.setObject(9, codes, java.sql.Types.INTEGER);
             stmt.executeUpdate();
         }
     }

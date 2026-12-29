@@ -126,6 +126,11 @@ CREATE TABLE TextJournalState
 )
 GO
 
+-- Поколение кодов журнала для следующих записей (см. CodeRestarts.java)
+IF COL_LENGTH('TextJournalState', 'code_generation') IS NULL
+    ALTER TABLE TextJournalState ADD code_generation INT
+GO
+
 -- Перенесенные строки журнала, которые еще предстоит удалить из файла SQLite (номера rowID журнала)
 IF OBJECT_ID('PendingSourceDelete', 'U') IS NULL
 CREATE TABLE PendingSourceDelete
