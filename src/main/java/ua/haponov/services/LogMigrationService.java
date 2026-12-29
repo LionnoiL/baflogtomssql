@@ -2,9 +2,9 @@ package ua.haponov.services;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -129,41 +129,32 @@ public class LogMigrationService {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    private final String sqlitePath;
-    private final String mssqlUrl;
-    private final String mssqlUser;
-    private final String mssqlPass;
     private final int batchSize;
+    private final DataSource dataSource;
     private final SettingsService settingsService;
     private final DictionaryService dictionaryService;
 
-    public LogMigrationService(@Value("${app.sqlite.path}") String sqlitePath,
-                               @Value("${app.mssql.url}") String mssqlUrl,
-                               @Value("${app.mssql.username}") String mssqlUser,
-                               @Value("${app.mssql.password}") String mssqlPass,
-                               @Value("${app.migration.batch-size}") int batchSize,
+    public LogMigrationService(@Value("${app.migration.batch-size}") int batchSize,
+                               DataSource dataSource,
                                SettingsService settingsService,
                                DictionaryService dictionaryService) {
-        this.sqlitePath = sqlitePath;
-        this.mssqlUrl = mssqlUrl;
-        this.mssqlUser = mssqlUser;
-        this.mssqlPass = mssqlPass;
         this.batchSize = batchSize;
+        this.dataSource = dataSource;
         this.settingsService = settingsService;
         this.dictionaryService = dictionaryService;
     }
 
-    @Scheduled(fixedDelayString = "${app.migration.interval-ms}")
-    public void runMigration() {
+    /** Переносит журнал в базу MS SQL, выбранную в BaseContext. */
+    public void runMigration(String sqlitePath) {
 
         log.info("Starting migration cycle...");
 
         try (SourceLog source = SourceLog.openReadOnly(sqlitePath);
-             Connection mssqlConn = DriverManager.getConnection(mssqlUrl, mssqlUser, mssqlPass)) {
+             Connection mssqlConn = dataSource.getConnection()) {
 
             mssqlConn.setAutoCommit(false);
             try {
-                migrate(source, mssqlConn);
+                migrate(sqlitePath, source, mssqlConn);
             } catch (Exception e) {
                 mssqlConn.rollback();
                 throw e;
@@ -173,7 +164,7 @@ public class LogMigrationService {
         }
     }
 
-    private void migrate(SourceLog source, Connection mssqlConn) throws SQLException {
+    private void migrate(String sqlitePath, SourceLog source, Connection mssqlConn) throws SQLException {
         SyncState state = SyncState.resolve(source, mssqlConn);
         DictionarySync dictionaries = new DictionarySync(source, mssqlConn, state.generation());
         dictionaries.sync();

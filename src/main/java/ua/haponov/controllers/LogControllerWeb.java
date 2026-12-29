@@ -7,6 +7,8 @@ import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.InfoBases;
 import ua.haponov.dto.*;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.LogService;
@@ -25,6 +27,7 @@ public class LogControllerWeb {
 
     private final LogService logService;
     private final DictionaryService dictionaryService;
+    private final InfoBases infoBases;
 
     @GetMapping
     public String showLogsPage(
@@ -64,6 +67,8 @@ public class LogControllerWeb {
                 page, size, guidSearch, textSearch, from, to, computers,
                 users, sources, events, levels, metadata);
 
+        model.addAttribute("bases", infoBases.all());
+        model.addAttribute("currentBase", BaseContext.current());
         model.addAttribute("severityLevels", severityLevels);
         model.addAttribute("appSources", appSources);
         model.addAttribute("computerSources", computerSources);

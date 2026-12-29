@@ -2,6 +2,7 @@
 <html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
 <head>
     <meta charset="UTF-8">
+    <meta name="base-id" th:content="${currentBase.id}">
     <meta name="csrf-token" th:content="${_csrf.token}">
     <meta name="csrf-header" th:content="${_csrf.headerName}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -254,7 +255,14 @@
     <div class="header-container">
         <img th:src="@{/logo.png}" alt="Logo" class="header-logo">
         <h1 th:text="#{page.header}">Анализ журнала регистрации</h1>
-        <form th:action="@{/logout}" method="post" class="ms-auto">
+        <div class="ms-auto me-3" th:if="${bases.size() > 1}">
+            <select class="form-select form-select-sm" id="baseSelect" th:aria-label="#{base.select}"
+                    onchange="window.location.href = '/logs?base=' + encodeURIComponent(this.value)">
+                <option th:each="base : ${bases}" th:value="${base.id}" th:text="${base.name}"
+                        th:selected="${base.id == currentBase.id}">База</option>
+            </select>
+        </div>
+        <form th:action="@{/logout}" method="post" th:classappend="${bases.size() > 1} ? '' : 'ms-auto'">
             <button type="submit" class="btn btn-sm btn-outline-secondary" th:text="#{page.logout}">Выйти</button>
         </form>
     </div>
@@ -293,6 +301,7 @@
                     <h5 th:text="#{sidebar.filters}">Фильтры</h5>
                     <hr>
                     <form th:action="@{/logs}" method="get" id="filterForm">
+                        <input type="hidden" name="base" th:value="${currentBase.id}">
 
                         <div class="d-grid gap-2 mt-4 mb-2">
                             <button type="submit" class="btn btn-primary" th:text="#{sidebar.apply}">Применить</button>
@@ -557,11 +566,11 @@
 
                             <div class="col-sm-11">
                                 <div class="btn-group" role="group" aria-label="Language switcher">
-                                    <a th:href="@{/logs(lang='uk')}"
+                                    <a th:href="@{/logs(lang='uk',base=${currentBase.id})}"
                                        class="btn"
                                        th:classappend="${#locale.language == 'uk'} ? 'btn-primary' : 'btn-outline-primary'"
                                        th:text="#{options.lang.uk}">Украинский</a>
-                                    <a th:href="@{/logs(lang='ru')}"
+                                    <a th:href="@{/logs(lang='ru',base=${currentBase.id})}"
                                        class="btn"
                                        th:classappend="${#locale.language == 'ru'} ? 'btn-primary' : 'btn-outline-primary'"
                                        th:text="#{options.lang.ru}">Русский</a>
@@ -780,8 +789,11 @@
                 <h5 class="modal-title" id="confirmSaveModalLabel" th:text="#{options.confirm.title}">Подтверждение</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body" th:text="#{options.confirm.message}">
-                Вы уверены, что хотите сохранить изменения в настройках очистки?
+            <div class="modal-body">
+                <p class="mb-0" th:text="#{options.confirm.message}">
+                    Вы уверены, что хотите сохранить изменения в настройках очистки?
+                </p>
+                <p class="mb-0 mt-2 fw-bold" th:if="${bases.size() > 1}" th:text="${currentBase.name}">База</p>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal"
@@ -802,9 +814,16 @@
 
 <script>
 
+    // База указывается в каждом запросе, поэтому страницы разных баз можно держать открытыми одновременно
+    const BASE_ID = document.querySelector('meta[name="base-id"]').content;
+
+    function withBase(url) {
+        return url + (url.includes('?') ? '&' : '?') + 'base=' + encodeURIComponent(BASE_ID);
+    }
+
     function clearFilters() {
         const form = document.getElementById('filterForm');
-        window.location.href = form.action;
+        window.location.href = withBase(form.action);
     }
 
     document.getElementById('clearSearchBtn').addEventListener('click', function () {
@@ -925,7 +944,7 @@
     updateAppLogs();
 
     function loadSettings() {
-        fetch('/api/settings')
+        fetch(withBase('/api/settings'))
             .then(response => response.json())
             .then(data => {
                 document.getElementById('cleanupSQLiteEnabled').checked = data.cleanup_sqlite_enabled === 'true';
@@ -944,7 +963,7 @@
             });
 
 
-        fetch('/api/dictionaries/event-names')
+        fetch(withBase('/api/dictionaries/event-names'))
             .then(response => response.json())
             .then(events => {
                 const menu = document.getElementById('eventsDropdownMenu');
@@ -1009,7 +1028,7 @@
 
         try {
             for (const s of settings) {
-                const response = await fetch(`/api/settings/${s.key}`, {
+                const response = await fetch(withBase(`/api/settings/${s.key}`), {
                     method: 'POST',
                     headers: {'Content-Type': 'text/plain', [csrfHeader]: csrfToken},
                     body: s.value
@@ -1067,7 +1086,7 @@
         resultContainer.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"></div></div>';
         filtersContainer.innerHTML = '';
 
-        fetch(`/reports/fragment/${type}`)
+        fetch(withBase(`/reports/fragment/${type}`))
             .then(response => response.text())
             .then(html => {
                 const tempDiv = document.createElement('div');
@@ -1107,7 +1126,7 @@
 
         resultContainer.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"></div></div>';
 
-        fetch(url)
+        fetch(withBase(url))
             .then(response => response.text())
             .then(html => {
                 const tempDiv = document.createElement('div');

@@ -2,7 +2,6 @@ package ua.haponov.services;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -16,7 +15,6 @@ public class CleanupService {
     private final SettingsService settingsService;
     private final LogService logService;
 
-    @Scheduled(fixedDelayString = "${app.cleanup.interval-ms}")
     public void cleanup() {
 
         int days;

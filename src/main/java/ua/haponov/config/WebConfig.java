@@ -1,5 +1,6 @@
 package ua.haponov.config;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -13,7 +14,10 @@ import org.springframework.web.servlet.i18n.LocaleChangeInterceptor;
 import java.util.Locale;
 
 @Configuration
+@RequiredArgsConstructor
 public class WebConfig implements WebMvcConfigurer {
+
+    private final BaseInterceptor baseInterceptor;
 
     @Bean
     public MessageSource messageSource() {
@@ -41,6 +45,9 @@ public class WebConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(localeChangeInterceptor());
+        registry.addInterceptor(baseInterceptor)
+                .addPathPatterns("/logs/**", "/reports/**", "/api/**")
+                .excludePathPatterns("/api/status", "/api/bases");
     }
 }
 

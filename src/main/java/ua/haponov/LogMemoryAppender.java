@@ -15,7 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Component
 public class LogMemoryAppender extends AppenderBase<ILoggingEvent> {
 
-    private static final int MAX_LOGS = 50;
+    private static final int MAX_LOGS = 200;
     private static final List<AppLogEntry> logs = new CopyOnWriteArrayList<>();
 
     @Override
@@ -26,8 +26,13 @@ public class LogMemoryAppender extends AppenderBase<ILoggingEvent> {
         logs.add(new AppLogEntry(
                 LocalDateTime.ofInstant(Instant.ofEpochMilli(eventObject.getTimeStamp()), ZoneId.systemDefault()),
                 eventObject.getLevel().toString(),
-                eventObject.getFormattedMessage()
+                withBase(eventObject)
         ));
+    }
+
+    private static String withBase(ILoggingEvent event) {
+        String base = event.getMDCPropertyMap().get("base");
+        return base == null ? event.getFormattedMessage() : "[" + base + "] " + event.getFormattedMessage();
     }
 
     public List<AppLogEntry> getRecentLogs() {

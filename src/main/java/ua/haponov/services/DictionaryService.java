@@ -5,10 +5,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import ua.haponov.bases.BaseContext;
 import ua.haponov.dto.*;
 
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -16,37 +19,45 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class DictionaryService {
 
     private final JdbcTemplate jdbcTemplate;
-    private final List<Integer> infoBaseEventIds = new CopyOnWriteArrayList<>();
-    private final List<Integer> sessionEventIds = new CopyOnWriteArrayList<>();
+
+    private record EventIds(List<Integer> infoBase, List<Integer> session) {
+    }
+
+    /** У каждой базы свои коды событий. */
+    private final Map<String, EventIds> eventIds = new ConcurrentHashMap<>();
 
     public void refreshEventCache() {
-        List<Integer> ids = jdbcTemplate.queryForList(
-                "SELECT event_id FROM EventNames WHERE event_code LIKE '%InfoBase%'",
-                Integer.class
-        );
-        infoBaseEventIds.clear();
-        infoBaseEventIds.addAll(ids);
-
-        ids = jdbcTemplate.queryForList(
-                "SELECT event_id FROM EventNames WHERE event_code LIKE '%Session%'",
-                Integer.class
-        );
-        sessionEventIds.clear();
-        sessionEventIds.addAll(ids);
+        eventIds.put(cacheKey(), loadEventIds());
     }
 
     public List<Integer> getInfoBaseEventIds() {
-        if (infoBaseEventIds.isEmpty()) {
-            refreshEventCache();
-        }
-        return infoBaseEventIds;
+        return cachedEventIds().infoBase();
     }
 
     public List<Integer> getSessionEventIds() {
-        if (sessionEventIds.isEmpty()) {
-            refreshEventCache();
+        return cachedEventIds().session();
+    }
+
+    private EventIds cachedEventIds() {
+        EventIds cached = eventIds.get(cacheKey());
+        if (cached == null || cached.infoBase().isEmpty() || cached.session().isEmpty()) {
+            cached = loadEventIds();
+            eventIds.put(cacheKey(), cached);
         }
-        return sessionEventIds;
+        return cached;
+    }
+
+    private EventIds loadEventIds() {
+        return new EventIds(findEventIds("%InfoBase%"), findEventIds("%Session%"));
+    }
+
+    private List<Integer> findEventIds(String codePattern) {
+        return jdbcTemplate.queryForList(
+                "SELECT event_id FROM EventNames WHERE event_code LIKE ?", Integer.class, codePattern);
+    }
+
+    private static String cacheKey() {
+        return Objects.requireNonNullElse(BaseContext.currentId(), "");
     }
 
     public List<User> getUsers() {

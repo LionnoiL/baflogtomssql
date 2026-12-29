@@ -2,14 +2,11 @@ package ua.haponov;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.core.io.support.EncodedResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.testcontainers.mssqlserver.MSSQLServerContainer;
+import ua.haponov.bases.SchemaInitializer;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 
@@ -42,14 +39,10 @@ public abstract class MssqlTestBase {
         return MSSQL.getJdbcUrl();
     }
 
-    /** Выполняет те же скрипты и тем же способом, что и Spring Boot при старте. */
+    /** Выполняет те же скрипты, что и сервис при старте. */
     protected static void applySchema() throws SQLException {
         try (Connection connection = jdbc.getDataSource().getConnection()) {
-            for (String script : new String[]{"schema.sql", "data.sql"}) {
-                ScriptUtils.executeSqlScript(connection,
-                        new EncodedResource(new ClassPathResource(script), StandardCharsets.UTF_8),
-                        false, false, "--", "GO", "/*", "*/");
-            }
+            SchemaInitializer.run(connection);
         }
     }
 

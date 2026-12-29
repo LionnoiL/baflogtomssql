@@ -4,7 +4,7 @@ app:
     username: ${APP_USERNAME}
     password: ${APP_PASSWORD}
   sqlite:
-    path: ${SQLITE_PATH}
+    path: ${SQLITE_PATH:} # для одной базы; список баз задается в app.bases, см. README
   mssql:
     url: "jdbc:sqlserver://${MSSQL_HOST:10.10.10.10}:${MSSQL_PORT:1433};databaseName=${MSSQL_DB:Logs1C};encrypt=false;trustServerCertificate=true;sslProtocol=TLSv1;"
     username: ${MSSQL_USER}
@@ -25,27 +25,16 @@ management:
       show-details: when-authorized
 
 spring:
-  task:
-    scheduling:
-      pool:
-        # перенос и очистка не ждут друг друга
-        size: 2
   messages:
     basename: messages
     encoding: UTF-8
     fallback-to-system-locale: false
   sql:
     init:
-      mode: always
-      platform: mssql
-      encoding: UTF-8
-      separator: GO
-  datasource:
-    url: ${app.mssql.url}
-    username: ${app.mssql.username}
-    password: ${app.mssql.password}
-    driver-class-name: com.microsoft.sqlserver.jdbc.SQLServerDriver
+      mode: never # схему каждой базы готовит SchemaInitializer
 
 logging:
   level:
     com.microsoft.sqlserver.jdbc.internals.TDS.Channel: ERROR
+  pattern:
+    level: "%5p%replace( [%X{base}]){' \\[\\]', ''}"

@@ -29,7 +29,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     private Path dir;
     private Path file;
     private JdbcTemplate journal;
-    private LogMigrationService migration;
+    private Runnable migration;
 
     @BeforeEach
     void setUp() {
@@ -52,7 +52,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
         journal.update("UPDATE EventLog SET data = '12:' WHERE rowID = 3");
         event(4, 4);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L);
         assertThat(jdbc.queryForMap("SELECT comment, data_info, data FROM EventLogSync WHERE row_id = 1"))
@@ -64,11 +64,11 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void continuesFromCheckpointAfterCleanupRemovedEverything() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         jdbc.update("DELETE FROM EventLogSync");
         event(5, 5);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).containsExactly(5L);
     }
@@ -76,13 +76,13 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void existingDatabaseContinuesFromMaxRowId() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         // Так выглядит база прежней версии: точки продолжения нет, доли секунды отброшены
         jdbc.update("DELETE FROM SyncState");
         jdbc.update("UPDATE EventLogSync SET event_date = DATEADD(MILLISECOND, -DATEPART(MILLISECOND, event_date), event_date)");
         event(5, 5);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L);
         assertThat(offset()).isZero();
@@ -91,12 +91,12 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void existingDatabaseWithAlreadyRestartedNumbering() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         jdbc.update("DELETE FROM SyncState");
         recreateJournal();
         events(1, 6, 1000);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).hasSize(10).doesNotHaveDuplicates();
     }
@@ -104,12 +104,12 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void deletingAllSourceRowsIsNotAReset() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         journal.update("DELETE FROM EventLog");
-        migration.runMigration();
+        migration.run();
         journal.update("INSERT INTO EventLog (date, severity) VALUES (?, 1)", BASE + 100_000);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L);
         assertThat(offset()).isZero();
@@ -118,7 +118,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void restartedNumberingLosesNothingAndKeepsOldRowsIntact() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         recreateJournal();
         // В новом файле те же коды означают других пользователей
         journal.update("UPDATE UserCodes SET name = 'Петров', uuid = 'u-petrov' WHERE code = 1");
@@ -126,8 +126,8 @@ class LogMigrationServiceTest extends MssqlTestBase {
         events(1, 2, 1000);
         journal.update("UPDATE EventLog SET userCode = 2 WHERE rowID = 2");
 
-        migration.runMigration();
-        migration.runMigration();
+        migration.run();
+        migration.run();
 
         assertThat(jdbc.queryForList("SELECT user_name FROM ViewEventLog ORDER BY row_id", String.class))
                 .containsExactly("Иванов", "Иванов", "Иванов", "Иванов", "Петров", "Иванов");
@@ -138,11 +138,11 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void restartIsDetectedEvenIfNewJournalOutgrewCheckpoint() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         recreateJournal();
         events(1, 9, 1000);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).hasSize(13).doesNotHaveDuplicates();
     }
@@ -150,12 +150,12 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void restartIsDetectedWhenCheckpointRowIsMissing() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         recreateJournal();
         events(1, 9, 1000);
         journal.update("DELETE FROM EventLog WHERE rowID = 4");
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).hasSize(12);
     }
@@ -166,11 +166,11 @@ class LogMigrationServiceTest extends MssqlTestBase {
         Path backup = dir.resolve("backup.lgd");
         Files.copy(file, backup);
         events(4, 6, 0);
-        migration.runMigration();
+        migration.run();
         Files.copy(backup, file, StandardCopyOption.REPLACE_EXISTING);
         events(4, 5, 1000);
 
-        migration.runMigration();
+        migration.run();
 
         // Последняя строка копии новая, поэтому совпадающее начало загружается повторно, но ничего не теряется
         assertThat(rowIds()).doesNotHaveDuplicates().hasSize(6 + 5);
@@ -178,11 +178,11 @@ class LogMigrationServiceTest extends MssqlTestBase {
         cleanDatabase();
         Files.copy(backup, file, StandardCopyOption.REPLACE_EXISTING);
         events(4, 6, 0);
-        migration.runMigration();
+        migration.run();
         Files.copy(backup, file, StandardCopyOption.REPLACE_EXISTING);
-        migration.runMigration();
+        migration.run();
         events(4, 5, 1000);
-        migration.runMigration();
+        migration.run();
 
         // Сброс замечен до появления новых строк - повторов нет
         assertThat(rowIds()).doesNotHaveDuplicates().hasSize(6 + 2);
@@ -191,16 +191,16 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void checkpointIsRolledBackTogetherWithTheBatch() {
         events(1, 3, 0);
-        migration.runMigration();
+        migration.run();
         events(4, 6, 0);
         journal.update("UPDATE EventLog SET severity = 99 WHERE rowID = 6"); // нарушает внешний ключ
 
-        migration.runMigration();
+        migration.run();
         assertThat(rowIds()).containsExactly(1L, 2L, 3L);
         assertThat(checkpoint()).isEqualTo(3);
 
         journal.update("UPDATE EventLog SET severity = 1 WHERE rowID = 6");
-        migration.runMigration();
+        migration.run();
         assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L, 6L);
         assertThat(checkpoint()).isEqualTo(6);
     }
@@ -213,7 +213,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
         assertThat(journal.queryForObject("PRAGMA auto_vacuum", Integer.class)).isZero();
         byte[] before = Files.readAllBytes(file);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).hasSize(7);
         assertThat(Files.readAllBytes(file)).isEqualTo(before);
@@ -225,7 +225,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void missingJournalIsNotCreated() {
         Path missing = dir.resolve("missing.lgd");
-        service(missing).runMigration();
+        service(missing).run();
         assertThat(missing).doesNotExist();
     }
 
@@ -234,12 +234,12 @@ class LogMigrationServiceTest extends MssqlTestBase {
         setting("cleanup_sqlite_enabled", "true");
         events(1, 7, 0);
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).hasSize(7);
         assertThat(journal.queryForObject("SELECT COUNT(*) FROM EventLog", Integer.class)).isZero();
         event(8, 8);
-        migration.runMigration();
+        migration.run();
         assertThat(rowIds()).hasSize(8);
         assertThat(offset()).isZero();
     }
@@ -247,7 +247,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void failedDeletionIsRetriedAndDoesNotStopMigration() throws Exception {
         events(1, 2, 0);
-        migration.runMigration(); // до включения настройки: эти строки остаются в журнале
+        migration.run(); // до включения настройки: эти строки остаются в журнале
         setting("cleanup_sqlite_enabled", "true");
         events(3, 9, 0);
 
@@ -256,12 +256,12 @@ class LogMigrationServiceTest extends MssqlTestBase {
              Statement stmt = reader.createStatement();
              ResultSet open = stmt.executeQuery("SELECT rowID FROM EventLog")) {
             open.next();
-            migration.runMigration();
+            migration.run();
         }
         assertThat(rowIds()).hasSize(9);
         assertThat(journalIds()).hasSize(9);
 
-        migration.runMigration(); // новых строк нет, но остаток удаляется
+        migration.run(); // новых строк нет, но остаток удаляется
         assertThat(journalIds()).containsExactly(1L, 2L);
         assertThat(count("PendingSourceDelete")).isZero();
     }
@@ -270,28 +270,28 @@ class LogMigrationServiceTest extends MssqlTestBase {
     void pendingDeletionWaitsWhileSettingIsOff() {
         setting("cleanup_sqlite_enabled", "false");
         events(1, 6, 0);
-        migration.runMigration();
+        migration.run();
         jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 3)");
 
-        migration.runMigration();
+        migration.run();
         assertThat(journalIds()).hasSize(6);
 
         setting("cleanup_sqlite_enabled", "true");
-        migration.runMigration();
+        migration.run();
         assertThat(journalIds()).containsExactly(4L, 5L, 6L);
     }
 
     @Test
     void pendingDeletionIsDiscardedWhenNumberingRestarts() {
         events(1, 4, 0);
-        migration.runMigration();
+        migration.run();
         jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 4)");
         recreateJournal();
         events(1, 2, 1000);
 
-        migration.runMigration();
+        migration.run();
         setting("cleanup_sqlite_enabled", "true");
-        migration.runMigration();
+        migration.run();
 
         assertThat(rowIds()).hasSize(6);
         assertThat(journalIds()).containsExactly(1L, 2L);
@@ -310,7 +310,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     @Test
     void allPendingBatchesAreTransferredInOneCycle() {
         events(1, BATCH * 4 + 1, 0);
-        migration.runMigration();
+        migration.run();
         assertThat(rowIds()).hasSize(BATCH * 4 + 1);
     }
 
@@ -322,7 +322,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
         events(1, 3, 0);
         journal.update("UPDATE EventLog SET userCode = 2, computerCode = 2, eventCode = 3 WHERE rowID = 2");
 
-        migration.runMigration();
+        migration.run();
 
         assertThat(jdbc.queryForMap("SELECT user_name, computer_name, event_code FROM ViewEventLog WHERE row_id = 2"))
                 .containsEntry("user_name", "Иванов (новый)").containsEntry("computer_name", "pc-1")
@@ -334,7 +334,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     void unknownCodeGetsPlaceholder() {
         event(1, 1);
         journal.update("UPDATE EventLog SET userCode = 77, eventCode = 78");
-        migration.runMigration();
+        migration.run();
         assertThat(jdbc.queryForMap("SELECT user_name, event_human_name FROM ViewEventLog"))
                 .containsEntry("user_name", "Unknown User (77)").containsEntry("event_human_name", "Unknown Event (78)");
     }
@@ -348,9 +348,10 @@ class LogMigrationServiceTest extends MssqlTestBase {
 
     // --- вспомогательное
 
-    private LogMigrationService service(Path path) {
-        return new LogMigrationService(path.toString(), url(), MSSQL.getUsername(), MSSQL.getPassword(), BATCH,
+    private static Runnable service(Path path) {
+        LogMigrationService service = new LogMigrationService(BATCH, jdbc.getDataSource(),
                 new SettingsService(jdbc), new DictionaryService(jdbc));
+        return () -> service.runMigration(path.toString());
     }
 
     private void recreateJournal() {

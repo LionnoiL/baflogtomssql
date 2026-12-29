@@ -42,4 +42,12 @@ class SchemaMigrationTest extends MssqlTestBase {
         jdbc.update("INSERT INTO Users VALUES (1, 'a', 'u'), (2, 'b', 'u')");
         assertThat(count("EventNames")).isEqualTo(3);
     }
+
+    @Test
+    void severityNamesAreReadableAndDamagedOnesAreRepaired() throws Exception {
+        jdbc.update("UPDATE SeverityLevels SET severity_name = '??????' WHERE severity_id = 3");
+        applySchema();
+        assertThat(jdbc.queryForList("SELECT severity_name FROM SeverityLevels ORDER BY severity_id", String.class))
+                .containsExactly("Примечание", "Информация", "Предупреждение", "Ошибка");
+    }
 }
