@@ -1,4 +1,8 @@
 app:
+  # Без значений по умолчанию: пока логин и пароль не заданы, сервис не запускается
+  security:
+    username: ${APP_USERNAME}
+    password: ${APP_PASSWORD}
   sqlite:
     path: ${SQLITE_PATH}
   mssql:
@@ -18,7 +22,7 @@ management:
         include: health,info,metrics
   endpoint:
     health:
-      show-details: always
+      show-details: when-authorized
 
 spring:
   messages:

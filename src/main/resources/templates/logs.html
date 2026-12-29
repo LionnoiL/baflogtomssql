@@ -2,6 +2,8 @@
 <html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
 <head>
     <meta charset="UTF-8">
+    <meta name="csrf-token" th:content="${_csrf.token}">
+    <meta name="csrf-header" th:content="${_csrf.headerName}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title th:text="#{page.title}">Просмотр логов</title>
     <link rel="icon" type="image/png" th:href="@{/favicon.png}">
@@ -252,6 +254,9 @@
     <div class="header-container">
         <img th:src="@{/logo.png}" alt="Logo" class="header-logo">
         <h1 th:text="#{page.header}">Анализ журнала регистрации</h1>
+        <form th:action="@{/logout}" method="post" class="ms-auto">
+            <button type="submit" class="btn btn-sm btn-outline-secondary" th:text="#{page.logout}">Выйти</button>
+        </form>
     </div>
 
     <ul class="nav nav-tabs" id="myTab" role="tablist">
@@ -539,7 +544,8 @@
 
         <div class="tab-pane fade flex-column" id="options" role="tabpanel" aria-labelledby="options-tab">
 
-            <form id="settingsForm">
+            <form id="settingsForm" th:data-success="#{options.cleanup.success}"
+                  th:data-error="#{options.cleanup.error}">
 
                 <div class="p-4 row">
 
@@ -963,29 +969,46 @@
         saveSettings();
     });
 
-    function saveSettings() {
+    const settingsMessages = {
+        success: document.getElementById('settingsForm').dataset.success,
+        error: document.getElementById('settingsForm').dataset.error
+    };
+
+    async function saveSettings() {
         const selectedWeekends = Array.from(document.querySelectorAll('.weekend-day:checked'))
             .map(cb => cb.value)
             .join(',');
 
+        // Включение удаления сохраняется последним: если срок или исключения не приняты, оно не включится.
         const settings = [
-            {key: 'cleanup_sqlite_enabled', value: document.getElementById('cleanupSQLiteEnabled').checked.toString()},
-            {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()},
             {key: 'cleanup_days', value: document.getElementById('cleanupDays').value},
             {key: 'cleanup_excluded_event_ids', value: document.getElementById('excludedEventIds').value},
             {key: 'weekend_days', value: selectedWeekends},
             {key: 'night_start_time', value: document.getElementById('nightStartTime').value},
-            {key: 'night_end_time', value: document.getElementById('nightEndTime').value}
+            {key: 'night_end_time', value: document.getElementById('nightEndTime').value},
+            {key: 'cleanup_sqlite_enabled', value: document.getElementById('cleanupSQLiteEnabled').checked.toString()},
+            {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()}
         ];
 
-        const promises = settings.map(s =>
-            fetch(`/api/settings/${s.key}`, {
-                method: 'POST',
-                headers: {'Content-Type': 'text/plain'},
-                body: s.value
-            })
-        );
+        const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+        const csrfHeader = document.querySelector('meta[name="csrf-header"]').content;
 
+        try {
+            for (const s of settings) {
+                const response = await fetch(`/api/settings/${s.key}`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'text/plain', [csrfHeader]: csrfToken},
+                    body: s.value
+                });
+                if (!response.ok) {
+                    const body = await response.json().catch(() => ({}));
+                    throw new Error(`${s.key}: ${body.error || 'HTTP ' + response.status}`);
+                }
+            }
+            alert(settingsMessages.success);
+        } catch (error) {
+            alert(settingsMessages.error + error.message);
+        }
     }
 
     function addEventId(id) {

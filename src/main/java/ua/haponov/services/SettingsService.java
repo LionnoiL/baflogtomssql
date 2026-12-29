@@ -33,7 +33,11 @@ public class SettingsService {
         ).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
-    public void setSetting(String key, String value) {
+    /**
+     * @throws InvalidSettingException если ключ неизвестен или значение недопустимо
+     */
+    public void setSetting(String key, String rawValue) {
+        String value = SettingsValidator.normalize(key, rawValue);
         String sql = """
                 MERGE INTO Settings AS target
                 USING (SELECT ? AS setting_key, ? AS setting_value) AS source
