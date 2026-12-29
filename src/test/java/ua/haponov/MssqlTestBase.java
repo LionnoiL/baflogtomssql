@@ -29,7 +29,7 @@ public abstract class MssqlTestBase {
 
     @BeforeEach
     protected void cleanDatabase() {
-        for (String table : new String[]{"EventLogSync", "SyncState", "PendingSourceDelete", "Users", "Computers", "Applications",
+        for (String table : new String[]{"EventLogSync", "SyncState", "PendingSourceDelete", "TextJournalState", "Users", "Computers", "Applications",
                 "Metadata", "EventNames", "Settings"}) {
             jdbc.update("DELETE FROM " + table);
         }

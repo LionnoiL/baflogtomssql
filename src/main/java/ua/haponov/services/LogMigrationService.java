@@ -3,14 +3,24 @@ package ua.haponov.services;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.JournalPath;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.sql.*;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -134,6 +144,9 @@ public class LogMigrationService {
     private final SettingsService settingsService;
     private final DictionaryService dictionaryService;
     private final JournalChangeService journalChangeService;
+    private final Map<String, TextJournal.Memory> textJournals = new ConcurrentHashMap<>();
+    /** Не final: в тестах ждать незачем. */
+    Duration settleTime = Duration.ofSeconds(30);
 
     public LogMigrationService(@Value("${app.migration.batch-size}") int batchSize,
                                DataSource dataSource,
@@ -148,32 +161,51 @@ public class LogMigrationService {
     }
 
     /** Переносит журнал в базу MS SQL, выбранную в BaseContext. */
-    public void runMigration(String sqlitePath) {
+    public void runMigration(String journalPath) {
+        runMigration(journalPath, null);
+    }
+
+    /** @param startDate с какой даты начать первую загрузку текстового журнала; null - с начала */
+    public void runMigration(String journalPath, LocalDate startDate) {
 
         log.info("Starting migration cycle...");
 
-        try (SourceLog source = SourceLog.openReadOnly(sqlitePath);
-             Connection mssqlConn = dataSource.getConnection()) {
-
-            mssqlConn.setAutoCommit(false);
-            try {
-                migrate(sqlitePath, source, mssqlConn);
-            } catch (Exception e) {
-                mssqlConn.rollback();
-                throw e;
+        try {
+            JournalPath journal = JournalPath.of(journalPath);
+            try (Connection mssqlConn = dataSource.getConnection()) {
+                mssqlConn.setAutoCommit(false);
+                try {
+                    if (journal.text()) {
+                        migrateText(journal.file(), startDate, mssqlConn);
+                    } else {
+                        migrateSqlite(journal.file().toString(), mssqlConn);
+                    }
+                } catch (Exception e) {
+                    mssqlConn.rollback();
+                    throw e;
+                }
             }
         } catch (JournalChangedException e) {
             journalChangeService.report(e.change());
             log.error(e.getMessage());
+        } catch (NoSuchFileException e) {
+            log.error("Error during migration: journal file '{}' is not found", e.getMessage());
         } catch (Exception e) {
             log.error("Error during migration: {}", e.getMessage());
         }
     }
 
-    private void migrate(String sqlitePath, SourceLog source, Connection mssqlConn) throws SQLException {
+    private void migrateSqlite(String sqlitePath, Connection mssqlConn) throws SQLException {
+        try (SourceLog source = SourceLog.openReadOnly(sqlitePath)) {
+            migrateSqlite(sqlitePath, source, mssqlConn);
+        }
+    }
+
+    private void migrateSqlite(String sqlitePath, SourceLog source, Connection mssqlConn) throws SQLException {
         SyncState state = SyncState.resolve(source, sqlitePath, mssqlConn);
         journalChangeService.resolved();
-        DictionarySync dictionaries = new DictionarySync(source, mssqlConn, state.generation());
+        DictionarySync dictionaries = new DictionarySync(source, mssqlConn,
+                state.generation() == 0 ? DictionarySync.Matching.CODE : DictionarySync.Matching.VALUE);
         dictionaries.sync();
         mssqlConn.commit();
         dictionaryService.refreshEventCache();
@@ -192,8 +224,10 @@ public class LogMigrationService {
             }
 
             long startTime = System.currentTimeMillis();
-            dictionaries.ensureKnown(rows);
-            insert(mssqlConn, rows, state, dictionaries);
+            long offset = state.rowIdOffset();
+            List<EventRow> events = rows.stream().map(row -> row.toEvent(row.rowId() + offset)).toList();
+            dictionaries.ensureKnown(events);
+            insert(mssqlConn, events, dictionaries);
             state = state.advance(rows);
             state.save(mssqlConn);
             // Настройка перечитывается для каждой пачки: догоняющий перенос может идти долго
@@ -203,10 +237,7 @@ public class LogMigrationService {
             }
             mssqlConn.commit();
             total += rows.size();
-
-            long duration = System.currentTimeMillis() - startTime;
-            log.info("Successfully transferred {} records in {} ms (speed: {} rec/sec).",
-                    rows.size(), duration, rows.size() * 1000L / Math.max(duration, 1));
+            logBatch(rows.size(), startTime);
 
             if (deleteFromSource) {
                 cleanup.deletePending(state.maxTicks());
@@ -218,18 +249,65 @@ public class LogMigrationService {
         }
     }
 
-    private void insert(Connection conn, List<SourceLog.Row> rows, SyncState state,
-                        DictionarySync dictionaries) throws SQLException {
+    private void migrateText(Path lgf, LocalDate startDate, Connection mssqlConn) throws SQLException, IOException {
+        TextJournal.Memory memory = textJournals.computeIfAbsent(
+                BaseContext.currentId() + "|" + lgf, key -> new TextJournal.Memory(lgf));
+        try (TextJournal journal = new TextJournal(lgf, memory, startDate == null ? null : startDate.atStartOfDay(), settleTime)) {
+            journal.resolve(mssqlConn);
+            journalChangeService.resolved();
+            DictionarySync dictionaries = new DictionarySync(journal.codes(), mssqlConn, DictionarySync.Matching.UUID);
+            dictionaries.sync();
+            mssqlConn.commit();
+            dictionaryService.refreshEventCache();
+
+            long total = 0;
+            while (!Thread.currentThread().isInterrupted()) {
+                long startTime = System.currentTimeMillis();
+                TextPosition before = journal.position();
+                List<EventRow> rows = journal.nextBatch(batchSize);
+                if (!rows.isEmpty()) {
+                    // После чтения записей: значения справочников 1С пишет раньше, чем записи с ними
+                    if (journal.refreshCodes()) {
+                        dictionaries.sync();
+                    }
+                    dictionaries.ensureKnown(rows);
+                    insert(mssqlConn, rows, dictionaries);
+                }
+                boolean advanced = !Objects.equals(before, journal.position());
+                if (advanced) {
+                    journal.save(mssqlConn);
+                    mssqlConn.commit();
+                }
+                if (!rows.isEmpty()) {
+                    total += rows.size();
+                    logBatch(rows.size(), startTime);
+                } else if (!advanced || journal.position().atEnd()) {
+                    break;
+                }
+            }
+            if (total == 0) {
+                log.info("No new records found.");
+            }
+        }
+    }
+
+    private static void logBatch(int size, long startTime) {
+        long duration = System.currentTimeMillis() - startTime;
+        log.info("Successfully transferred {} records in {} ms (speed: {} rec/sec).",
+                size, duration, size * 1000L / Math.max(duration, 1));
+    }
+
+    private void insert(Connection conn, List<EventRow> rows, DictionarySync dictionaries) throws SQLException {
         try (PreparedStatement stmt = conn.prepareStatement(INSERT_SQL)) {
-            for (SourceLog.Row row : rows) {
+            for (EventRow row : rows) {
                 String searchContent = String.join(" ",
                         dictionaries.metadataName(row.metadataCode()),
                         row.comment() != null ? row.comment() : "",
                         row.dataInfo() != null ? row.dataInfo() : ""
                 ).trim().replaceAll("\\s+", " ");
 
-                stmt.setLong(1, row.rowId() + state.rowIdOffset());
-                stmt.setTimestamp(2, Timestamp.valueOf(convertTicks(row.date())));
+                stmt.setLong(1, row.rowId());
+                stmt.setTimestamp(2, Timestamp.valueOf(row.date()));
                 setOptionalInt(stmt, 3, dictionaries.userId(row.userCode()));
                 setOptionalInt(stmt, 4, dictionaries.eventId(row.eventCode()));
                 setOptionalInt(stmt, 5, dictionaries.computerId(row.computerCode()));
@@ -240,7 +318,7 @@ public class LogMigrationService {
                 stmt.setString(10, row.dataInfo());
                 stmt.setString(11, searchContent);
                 stmt.setString(12, format1CGuid(row.data()));
-                stmt.setTimestamp(13, Timestamp.valueOf(convertTicks(row.transactionDate())));
+                stmt.setTimestamp(13, Timestamp.valueOf(row.transactionDate()));
                 stmt.setInt(14, row.transactionId());
                 stmt.setInt(15, row.session());
                 stmt.addBatch();
@@ -255,6 +333,18 @@ public class LogMigrationService {
         } else {
             stmt.setInt(index, value);
         }
+    }
+
+    /** Обратное к {@link #convertTicks}. */
+    static long toTicks(LocalDateTime time) {
+        return (time.atZone(ZoneId.systemDefault()).toEpochSecond() + TICKS_AT_EPOCH) * TICKS_PER_SECOND;
+    }
+
+    /** То же для текстового журнала: время в нем уже местное. */
+    static LocalDateTime localTicks(long ticks) {
+        long seconds = Math.floorDiv(ticks, TICKS_PER_SECOND) - TICKS_AT_EPOCH;
+        return LocalDateTime.ofEpochSecond(seconds,
+                (int) (Math.floorMod(ticks, TICKS_PER_SECOND) * (1_000_000_000L / TICKS_PER_SECOND)), ZoneOffset.UTC);
     }
 
     /** Время в журнале - десятитысячные доли секунды от 01.01.0001. */

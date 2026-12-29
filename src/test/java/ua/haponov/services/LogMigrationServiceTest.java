@@ -242,7 +242,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
         assertThat(rowIds()).hasSize(4);
         assertThat(journalIds()).hasSize(9);
         assertThat(sourcePath()).isEqualTo(own.toString());
-        assertThat(journalChanges.current()).isEqualTo(new JournalChange(own.toString(), file.toString()));
+        assertThat(journalChanges.current()).isEqualTo(new JournalChange(own.toString(), file.toString(), null));
 
         // путь вернули - все работает без подтверждения
         migration.run();

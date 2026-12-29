@@ -57,6 +57,7 @@ class MultiBaseTest extends MssqlTestBase {
         journal("shop", "Продавец", 5);
         journal("office", "Бухгалтер", 3);
         master.execute("CREATE DATABASE LogsMoved");
+        master.execute("CREATE DATABASE LogsText");
         journal("moved", "Кладовщик", 2);
 
         registry.add("app.mssql.url", MSSQL::getJdbcUrl);
@@ -69,6 +70,10 @@ class MultiBaseTest extends MssqlTestBase {
         base(registry, 1, "shop", "Магазин", "LogsShop");
         base(registry, 2, "office", "Офис", "LogsOffice");
         base(registry, 3, "moved", "Склад", "LogsMoved");
+        registry.add("app.bases[4].id", () -> "text");
+        registry.add("app.bases[4].name", () -> "Текстовая");
+        registry.add("app.bases[4].sqlite-path", () -> Path.of("src/test/resources/journal/p18").toString());
+        registry.add("app.bases[4].mssql-db", () -> "LogsText");
     }
 
     @Test
@@ -83,6 +88,17 @@ class MultiBaseTest extends MssqlTestBase {
         mvc.perform(asAdmin(get("/logs?base=office"))).andExpect(status().isOk())
                 .andExpect(content().string(containsString("Бухгалтер")))
                 .andExpect(content().string(containsString("name=\"base-id\" content=\"office\"")));
+    }
+
+    @Test
+    void textJournalWorksTogetherWithSqliteOnes() throws Exception {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(database("LogsText")
+                .queryForObject("SELECT COUNT(*) FROM EventLogSync", Integer.class)).isEqualTo(61));
+        mvc.perform(asAdmin(get("/api/logs?base=text&search=українська"))).andExpect(jsonPath("$.totalElements").value(1));
+        mvc.perform(asAdmin(get("/logs?base=text&lang=ru"))).andExpect(status().isOk())
+                .andExpect(content().string(containsString("у этой базы текстовый журнал")));
+        mvc.perform(asAdmin(get("/logs?base=office&lang=ru"))).andExpect(status().isOk())
+                .andExpect(content().string(not(containsString("у этой базы текстовый журнал"))));
     }
 
     @Test

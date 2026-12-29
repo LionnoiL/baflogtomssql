@@ -297,7 +297,7 @@ class McpServerTest extends MssqlTestBase {
     void settingsAreShownForTheGivenBase() throws Exception {
         assertThat(settings("office")).isEqualTo(json.readTree("""
                 {"base": "office", "cleanupEnabled": false, "keepDays": 365, "excludedEvents": [],
-                 "deleteFromJournalAfterTransfer": false, "weekendDays": [],
+                 "journalFormat": "text", "deleteFromJournalAfterTransfer": null, "weekendDays": [],
                  "nightStart": "23:00:00", "nightEnd": "06:00:00"}"""));
 
         database("McpShop").update("""
@@ -308,7 +308,7 @@ class McpServerTest extends MssqlTestBase {
                 {"base": "shop", "cleanupEnabled": true, "keepDays": 90,
                  "excludedEvents": [{"id": 1, "name": "Сеанс. Начало", "code": "_$Session$_.Start"},
                                     {"id": 77, "name": null, "code": null}],
-                 "deleteFromJournalAfterTransfer": true, "weekendDays": ["суббота", "воскресенье"],
+                 "journalFormat": "sqlite", "deleteFromJournalAfterTransfer": true, "weekendDays": ["суббота", "воскресенье"],
                  "nightStart": null, "nightEnd": null}"""));
         assertThat(settings("office").get("keepDays").asInt()).isEqualTo(365);
     }
@@ -425,7 +425,7 @@ class McpServerTest extends MssqlTestBase {
         String prefix = "app.bases[" + index + "].";
         registry.add(prefix + "id", () -> id);
         registry.add(prefix + "name", () -> name);
-        registry.add(prefix + "sqlite-path", () -> "target/no-such-" + id + ".lgd");
+        registry.add(prefix + "sqlite-path", () -> "target/no-such-" + id + (id.equals("office") ? ".lgf" : ".lgd"));
         registry.add(prefix + "mssql-db", () -> database);
     }
 }

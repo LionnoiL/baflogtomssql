@@ -1,0 +1,477 @@
+package ua.haponov.services;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import ua.haponov.MssqlTestBase;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@ExtendWith(OutputCaptureExtension.class)
+class TextJournalTest extends MssqlTestBase {
+
+    private static final Path SAMPLES = Path.of("src/test/resources/journal");
+    private static final String DAY1 = "20260301000000.lgp";
+    private static final String DAY2 = "20260302000000.lgp";
+    private static final String DAY3 = "20260303000000.lgp";
+    private static final String CODES = """
+            {1,u-ivanov,"Иванов",1},
+            {2,"PC-1",1},
+            {3,"1CV8C",1},
+            {4,"_$Data$_.New",1},
+            {4,"_$Data$_.Update",2},
+            {5,m-1,"Справочник.Товары",1}""".replace("\n", "\r\n");
+
+    @TempDir
+    private Path dir;
+    private String id = "id-1";
+    private JournalChangeService changes;
+    private LogMigrationService service;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        changes = new JournalChangeService(jdbc);
+        restart();
+        codes(CODES);
+    }
+
+    // --- продолжение
+
+    @Test
+    void newRecordsAreReadFromTheSavedOffset() throws IOException {
+        append(DAY1, record("20260301100000", "a"), record("20260301100001", "b"));
+        run();
+        append(DAY1, record("20260301100002", "c"));
+        restart();
+        run();
+        run();
+
+        assertThat(comments()).containsExactly("a", "b", "c");
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L);
+        assertThat(offset()).isEqualTo(Files.size(dir.resolve(DAY1)));
+    }
+
+    /** 1С могла записать только часть последней записи: обрыв проверяется на каждом байте. */
+    @Test
+    void recordCutAtEveryByteIsTransferredOnceWhenCompleted() throws IOException {
+        byte[] last = (",\r\n" + record("20260301100001", "ї, \"\"}{\"\" \"\\d83d\"\\de00\r\n")).getBytes(StandardCharsets.UTF_8);
+        append(DAY1, record("20260301100000", "a"));
+        for (int cut = 0; cut < last.length; cut++) {
+            write(DAY1, Arrays.copyOf(last, cut));
+            run();
+            assertThat(count("EventLogSync")).as("cut %d", cut).isEqualTo(cut + 1);
+            write(DAY1, Arrays.copyOfRange(last, cut, last.length));
+            run();
+            assertThat(count("EventLogSync")).as("cut %d", cut).isEqualTo(cut + 2);
+        }
+        assertThat(comments().subList(1, last.length + 1)).containsOnly("ї, \"}{\" \uD83D\uDE00\n");
+    }
+
+    @Test
+    void restartInTheMiddleOfFile() throws IOException {
+        String[] records = new String[10];
+        for (int i = 0; i < 10; i++) {
+            records[i] = record("2026030110000" + i, "r" + i);
+        }
+        append(DAY1, records);
+        jdbc.execute("CREATE TRIGGER StopTransfer ON EventLogSync AFTER INSERT AS "
+                + "IF EXISTS (SELECT 1 FROM inserted WHERE comment = 'r7') THROW 50000, 'stop', 1");
+        try {
+            run();
+        } finally {
+            jdbc.execute("DROP TRIGGER StopTransfer");
+        }
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L, 6L);
+        restart();
+        run();
+
+        assertThat(comments()).hasSize(10).doesNotHaveDuplicates();
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
+    }
+
+    @Test
+    void transactionStatusChangedInPlaceIsNotARecreation(CapturedOutput output) throws IOException {
+        append(DAY1, record("20260301100000", "a").replace(",N,", ",U,"));
+        run();
+        String text = Files.readString(dir.resolve(DAY1));
+        Files.writeString(dir.resolve(DAY1), text.replace(",U,", ",C,"));
+        append(DAY1, record("20260301100001", "b"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b");
+        assertThat(output).doesNotContain("recreated");
+    }
+
+    @Test
+    void damagedRecordIsSkippedAndReported(CapturedOutput output) throws IOException {
+        append(DAY1, record("20260301100000", "a"), record("20260301100001", "x").replace("\"x\"", "\"x"));
+        run();
+        assertThat(comments()).containsExactly("a");
+        append(DAY1, record("20260301100002", "b"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b");
+        assertThat(output).contains("damaged bytes").contains(DAY1);
+    }
+
+    // --- файлы
+
+    @Test
+    void lateRecordsOfTheOldFileAreNotLost() throws IOException {
+        append(DAY1, record("20260301235958", "a"));
+        run();
+        service.settleTime = Duration.ofHours(1);
+        append(DAY2, record("20260302000000", "c"));
+        run();
+        assertThat(comments()).containsExactly("a");
+        append(DAY1, record("20260301235959", "b"));
+        run();
+        service.settleTime = Duration.ZERO;
+        run();
+
+        assertThat(comments()).containsExactly("a", "b", "c");
+    }
+
+    @Test
+    void readFilesMayBeDeleted(CapturedOutput output) throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        append(DAY2, record("20260302100000", "b"));
+        run();
+        Files.delete(dir.resolve(DAY1));
+        run();
+        Files.delete(dir.resolve(DAY2));
+        append(DAY3, record("20260303100000", "c"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b", "c");
+        assertThat(output).doesNotContain("disappeared").doesNotContain("recreated");
+    }
+
+    /** Граница сокращения внутри файла: остаток его записей 1С переписывает в файл с другим именем. */
+    @Test
+    void restOfTheReadFileMovedToAnotherOne() throws IOException {
+        append(DAY1, record("20260301100000", "a"), record("20260302100000", "b"), record("20260302100001", "c"));
+        run();
+        Files.delete(dir.resolve(DAY1));
+        append(DAY2, record("20260302100000", "b"), record("20260302100001", "c"), record("20260302100001", "c"));
+        run();
+        append(DAY2, record("20260302100002", "d"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b", "c", "c", "d");
+    }
+
+    @Test
+    void unreadFileDisappeared(CapturedOutput output) throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        write(DAY1, ",\r\n{2026".getBytes());
+        run();
+        Files.delete(dir.resolve(DAY1));
+        append(DAY2, record("20260302100000", "b"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b");
+        assertThat(output).contains(DAY1).contains("disappeared before it was read to the end");
+    }
+
+    @Test
+    void unfinishedRecordAndEmptyFileDoNotStopTheNextFiles() throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        write(DAY1, ",\r\n{2026".getBytes());
+        Files.createFile(dir.resolve(DAY2));
+        append(DAY3, record("20260303100000", "b"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b");
+    }
+
+    /** 8.3.18 при сокращении обнуляет текущий файл, а коды в том же .lgf начинает заново. */
+    @Test
+    void reducedCurrentFileOutgrewTheOffset(CapturedOutput output) throws IOException {
+        append(DAY1, record("20260301100000", "a"), record("20260301100001", "b"));
+        run();
+        Files.delete(dir.resolve(DAY1));
+        Files.writeString(dir.resolve("1Cv8.lgf"), ",\r\n{4,\"_$InfoBase$_.EventLogReduce\",1},\r\n{1,u-petrov,\"Петров\",1}",
+                StandardOpenOption.APPEND);
+        append(DAY1, record("20260301100100", "c"), record("20260301100101", "d"), record("20260301100102", "x".repeat(2000)));
+        run();
+        run();
+
+        assertThat(jdbc.queryForList("SELECT user_name + '|' + event_human_name + '|' + LEFT(comment, 1) FROM ViewEventLog ORDER BY row_id",
+                String.class)).containsExactly("Иванов|Данные. Добавление|a", "Иванов|Данные. Добавление|b",
+                "Петров|ИБ. Сокращение журнала регистрации|c", "Петров|ИБ. Сокращение журнала регистрации|d",
+                "Петров|ИБ. Сокращение журнала регистрации|x");
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L);
+        assertThat(output).contains(DAY1 + " was recreated by 1C").contains("last read offset").contains("2026-03-01T10:00:01");
+    }
+
+    // --- пересоздание и чужой журнал
+
+    @Test
+    void recreatedJournalContinuesWithoutConfirmation() throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        run();
+        Files.delete(dir.resolve(DAY1));
+        id = "id-2";
+        codes("{1,u-petrov,\"Петров\",1},\r\n{4,\"_$Data$_.New\",1}");
+        append(DAY1, record("20260301110000", "b"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b");
+        assertThat(jdbc.queryForList("SELECT user_name FROM ViewEventLog ORDER BY row_id", String.class))
+                .containsExactly("Иванов", "Петров");
+        assertThat(changes.current()).isNull();
+    }
+
+    @Test
+    void anotherJournalWaitsForConfirmation(@TempDir Path other) throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        run();
+        dir = other;
+        id = "id-2";
+        codes(CODES);
+        append(DAY1, record("20260301080000", "old"), record("20260301100005", "b"));
+        run();
+        assertThat(comments()).containsExactly("a");
+        assertThat(changes.current().continueFrom()).isEqualTo(LocalDateTime.of(2026, 3, 1, 9, 0));
+
+        assertThat(changes.confirm(changes.current().currentPath())).isTrue();
+        run();
+        assertThat(comments()).containsExactly("a", "b");
+    }
+
+    @Test
+    void movedJournalContinuesWithoutConfirmation(@TempDir Path other) throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        run();
+        for (String name : List.of(DAY1, "1Cv8.lgf")) {
+            Files.move(dir.resolve(name), other.resolve(name));
+        }
+        dir = other;
+        append(DAY1, record("20260301100001", "b"));
+        run();
+
+        assertThat(comments()).containsExactly("a", "b");
+        assertThat(changes.current()).isNull();
+    }
+
+    /**
+     * Осенью час с 3 до 4 повторяется. Перенесена часть второго прохода, затем журнал создан заново с теми же записями:
+     * одинаковые события одной секунды сверяются по количеству.
+     */
+    @Test
+    void repeatedHourAfterRecreation() throws IOException {
+        String file = "20261025000000.lgp";
+        String[] first = {record("20261025020000", "early"), record("20261025030500", "x"), record("20261025035959", "y"),
+                record("20261025030500", "x"), record("20261025030500", "x")};
+        append(file, first);
+        run();
+        assertThat(comments()).hasSize(5);
+        Files.delete(dir.resolve(file));
+        id = "id-2";
+        codes(CODES);
+        append(file, first);
+        append(file, record("20261025030500", "x"), record("20261025030600", "z"), record("20261025035959", "y"));
+        run();
+        restart();
+        run();
+        append(file, record("20261025035959", "last"), record("20261025060000", "after"));
+        run();
+        run();
+
+        assertThat(comments()).containsExactly("early", "x", "y", "x", "x", "x", "z", "y", "last", "after");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM TextJournalState WHERE resync_date IS NULL", Integer.class)).isOne();
+    }
+
+    /** Обычное продолжение от времени записей не зависит. */
+    @Test
+    void clockMovedBackDuringNormalTransfer() throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        run();
+        append(DAY1, record("20260301070000", "b"), record("20260301100000", "a"));
+        run();
+        assertThat(comments()).containsExactly("a", "b", "a");
+    }
+
+    // --- справочники и настройки
+
+    @Test
+    void codeUnknownYetGetsItsNameLater() throws IOException {
+        append(DAY1, record("20260301100000", "a").replace("{0,0},1,1,1,1,1,", "{0,0},2,1,1,1,1,"));
+        run();
+        Files.writeString(dir.resolve("1Cv8.lgf"), ",\r\n{1,u-petrov,\"Петров\",2},\r\n{1,u-ivanov,\"Иванов-мл\",1},\r\n{1,u-ivanov,\"Иванов-мл\",3}",
+                StandardOpenOption.APPEND);
+        append(DAY1, record("20260301100001", "b"));
+        run();
+
+        assertThat(jdbc.queryForList("SELECT user_name FROM ViewEventLog ORDER BY row_id", String.class))
+                .containsExactly("Петров", "Иванов-мл");
+        assertThat(count("Users")).isEqualTo(2);
+    }
+
+    @Test
+    void firstLoadStartsFromTheDate() throws IOException {
+        append(DAY1, record("20260301100000", "a"));
+        append(DAY2, record("20260302100000", "b"));
+        append(DAY3, record("20260303100000", "c"));
+        service.runMigration(dir.toString(), LocalDate.of(2026, 3, 2));
+        service.runMigration(dir.toString(), LocalDate.of(2026, 3, 1));
+
+        assertThat(comments()).containsExactly("b", "c");
+    }
+
+    @Test
+    void deletionSettingChangesNothing() throws IOException {
+        setting("cleanup_sqlite_enabled", "true");
+        append(DAY1, record("20260301100000", "a"));
+        byte[] before = Files.readAllBytes(dir.resolve(DAY1));
+        run();
+
+        assertThat(comments()).containsExactly("a");
+        assertThat(Files.readAllBytes(dir.resolve(DAY1))).isEqualTo(before);
+        assertThat(count("PendingSourceDelete")).isZero();
+    }
+
+    @Test
+    void folderWithoutJournalIsExplained(@TempDir Path empty, CapturedOutput output) throws IOException {
+        service.runMigration(empty.toString());
+        assertThat(output).contains("No 1C journal is found");
+        Files.createFile(empty.resolve("1Cv8.lgd"));
+        Files.createFile(empty.resolve("1Cv8.lgf"));
+        service.runMigration(empty.toString());
+        assertThat(output).contains("specify the file that 1C is using now");
+    }
+
+    // --- журналы, записанные самой 1С
+
+    private static final String COMPARED = """
+            SELECT l.severity, e.event_code, m.metadata_name, a.app_name, c.computer_name, u.user_name, l.comment,
+                   l.data_info, l.search_content,
+                   CASE WHEN l.data LIKE '%-%-%-%-%' THEN 'guid' ELSE l.data END AS data,
+                   CASE WHEN l.transaction_id = 0 THEN 0 ELSE 1 END AS has_transaction,
+                   CASE WHEN l.transaction_id = 0 THEN CAST(l.transaction_date AS VARCHAR(30)) END AS no_transaction_date,
+                   CASE WHEN l.transaction_id = 0 THEN 0 ELSE ABS(DATEDIFF(MINUTE, l.transaction_date, l.event_date)) END AS delay
+            FROM EventLogSync l LEFT JOIN EventNames e ON e.event_id = l.event_id LEFT JOIN Metadata m ON m.metadata_id = l.metadata_id
+                 LEFT JOIN Applications a ON a.app_id = l.app_id LEFT JOIN Computers c ON c.computer_id = l.computer_id
+                 LEFT JOIN Users u ON u.user_id = l.user_id
+            WHERE e.event_code LIKE N'Баф.%' OR e.event_code LIKE '%Data$_.%' OR e.event_code LIKE '%Transaction$_.%'
+            ORDER BY l.row_id""";
+
+    @Test
+    void bothFormatsGiveTheSameRecords() {
+        List<Map<String, Object>> sqlite = load("lgd");
+        List<Map<String, Object>> text = load("lgf");
+        List<Map<String, Object>> newer = load("p18");
+
+        assertThat(sqlite).hasSizeGreaterThan(40);
+        assertThat(text).hasSameSizeAs(sqlite);
+        assertThat(newer).hasSize(sqlite.size() - 2); // 8.3.18 не пишет пустую транзакцию при выходе
+        for (int i = 0; i < text.size(); i++) {
+            assertThat(text.get(i)).as("record %d", i).isEqualTo(sqlite.get(i));
+            if (i < newer.size()) {
+                assertThat(newer.get(i)).as("8.3.18, record %d", i).isEqualTo(sqlite.get(i));
+            }
+        }
+    }
+
+    private List<Map<String, Object>> load(String sample) {
+        cleanDatabase();
+        restart();
+        service.runMigration(SAMPLES.resolve(sample).toString());
+        List<Map<String, Object>> rows = jdbc.queryForList(COMPARED);
+        // Кириллица внутри данных в журнале SQLite испорчена самой платформой
+        // а перевод строки в них 8.3.10 удлиняет до CRLF
+        rows.forEach(row -> row.computeIfPresent("data",
+                (k, v) -> DataInfoDecoder.decode1CString((String) v).replace("\r\n", "\n")));
+        return rows;
+    }
+
+    /** Сервис отстал: в новом журнале те же последние события, что уже перенесены, и новые. */
+    @Test
+    void sqliteBaseSwitchedToTextFormat(CapturedOutput output) throws IOException {
+        Files.delete(dir.resolve("1Cv8.lgf"));
+        Files.copy(SAMPLES.resolve("lgd/1Cv8.lgd"), dir.resolve("1Cv8.lgd"), StandardCopyOption.REPLACE_EXISTING);
+        run();
+        int before = count("EventLogSync");
+        LocalDateTime last = jdbc.queryForObject("SELECT MAX(event_date) FROM EventLogSync", LocalDateTime.class).withNano(0);
+        List<String> old = comments();
+        Files.delete(dir.resolve("1Cv8.lgd"));
+        codes(CODES);
+        String now = last.format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        String next = last.plusSeconds(1).format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        append(now.substring(0, 8) + "000000.lgp", record(now, "same second"), record(next, "new"));
+
+        run();
+        assertThat(count("EventLogSync")).isEqualTo(before);
+        assertThat(changes.current().continueFrom()).isEqualTo(last.minusHours(1));
+        assertThat(output).contains("transfer everything you need from the previous journal first");
+
+        assertThat(changes.confirm(changes.current().currentPath())).isTrue();
+        run();
+        run();
+        assertThat(comments()).startsWith(old.toArray(String[]::new)).endsWith("same second", "new").hasSize(before + 2);
+        assertThat(rowIds()).doesNotHaveDuplicates();
+        assertThat(jdbc.queryForObject("SELECT TOP 1 user_name FROM ViewEventLog ORDER BY row_id DESC", String.class)).isEqualTo("Иванов");
+    }
+
+    // --- вспомогательное
+
+    private void restart() {
+        service = new LogMigrationService(3, jdbc.getDataSource(), new SettingsService(jdbc), new DictionaryService(jdbc), changes);
+        service.settleTime = Duration.ZERO;
+    }
+
+    private void run() {
+        service.runMigration(dir.toString());
+    }
+
+    private void codes(String records) throws IOException {
+        Files.writeString(dir.resolve("1Cv8.lgf"), header() + records);
+    }
+
+    private String header() {
+        return "\uFEFF1CV8LOG(ver 2.0)\r\n" + id + "\r\n\r\n";
+    }
+
+    private void append(String file, String... records) throws IOException {
+        Path path = dir.resolve(file);
+        boolean exists = Files.exists(path);
+        write(file, ((exists ? ",\r\n" : header()) + String.join(",\r\n", records)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void write(String file, byte[] bytes) throws IOException {
+        Files.write(dir.resolve(file), bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+
+    private static String record(String date, String rawComment) {
+        return "{" + date + ",N,\r\n{0,0},1,1,1,1,1,I,\"" + rawComment + "\",1,\r\n{\"U\"},\"\",1,1,0,5,0,\r\n{0}\r\n}";
+    }
+
+    private static List<String> comments() {
+        return jdbc.queryForList("SELECT comment FROM EventLogSync ORDER BY row_id", String.class);
+    }
+
+    private static List<Long> rowIds() {
+        return jdbc.queryForList("SELECT row_id FROM EventLogSync ORDER BY row_id", Long.class);
+    }
+
+    private static long offset() {
+        return jdbc.queryForObject("SELECT file_offset FROM TextJournalState", Long.class);
+    }
+}

@@ -15,13 +15,18 @@ import java.util.function.ToIntFunction;
 /**
  * Переносит справочники журнала и сопоставляет их коды с идентификаторами в MS SQL.
  * <p>
- * Пока нумерация журнала не сбрасывалась (generation = 0), идентификатор равен коду. После сброса те же коды
+ * Пока нумерация журнала SQLite не сбрасывалась, идентификатор равен коду. После сброса те же коды
  * могут означать другие объекты, поэтому они ищутся по точному совпадению имени и uuid, а новые
  * получают свободные идентификаторы: ранее загруженные записи не меняют пользователя или событие.
+ * В текстовом журнале 1С может начать коды заново в любой момент, там поиск идет всегда, а переименование видно по uuid.
  */
 class DictionarySync {
 
+    /** Как найти в MS SQL объект по коду журнала. */
+    enum Matching {CODE, VALUE, UUID}
+
     private static final int MAX_NAME_LENGTH = 1000;
+    static final String EMPTY_UUID = "00000000-0000-0000-0000-000000000000";
 
     private enum Dictionary {
         USERS("UserCodes", "Users", "user_id", "user_name", true, "Unknown User"),
@@ -51,26 +56,32 @@ class DictionarySync {
     private record Value(String name, String uuid) {
     }
 
-    private final SourceLog source;
+    private final JournalCodes source;
     private final Connection conn;
-    private final int generation;
+    private final Matching matching;
 
     /** Код журнала -> идентификатор в MS SQL. */
     private final Map<Dictionary, Map<Integer, Integer>> ids = new EnumMap<>(Dictionary.class);
     /** Идентификатор в MS SQL -> содержимое. */
     private final Map<Dictionary, Map<Integer, Value>> values = new EnumMap<>(Dictionary.class);
+    /** Обратный поиск; при повторах - меньший идентификатор. */
+    private final Map<Dictionary, Map<Value, Integer>> idsByValue = new EnumMap<>(Dictionary.class);
+    private final Map<Dictionary, Map<String, Integer>> idsByUuid = new EnumMap<>(Dictionary.class);
 
-    DictionarySync(SourceLog source, Connection conn, int generation) {
+    DictionarySync(JournalCodes source, Connection conn, Matching matching) {
         this.source = source;
         this.conn = conn;
-        this.generation = generation;
+        this.matching = matching;
     }
 
     void sync() throws SQLException {
         for (Dictionary dictionary : Dictionary.values()) {
             ids.put(dictionary, new HashMap<>());
             values.put(dictionary, loadTarget(dictionary));
-            for (SourceLog.Code code : source.readCodes(dictionary.sourceTable, dictionary.hasUuid)) {
+            idsByValue.put(dictionary, new HashMap<>());
+            idsByUuid.put(dictionary, new HashMap<>());
+            values.get(dictionary).forEach((id, value) -> index(dictionary, id, value));
+            for (JournalCodes.Code code : source.readCodes(dictionary.sourceTable, dictionary.hasUuid)) {
                 String name = cleanName(dictionary, code);
                 if (name != null) {
                     put(dictionary, code.code(), new Value(name, uuid(dictionary, code.uuid())));
@@ -84,25 +95,25 @@ class DictionarySync {
      * Гарантирует, что все коды из пачки есть в справочниках. Код мог появиться уже после sync();
      * если его нет и в журнале, создается запись-заглушка, чтобы одна строка не остановила перенос.
      */
-    void ensureKnown(List<SourceLog.Row> rows) throws SQLException {
+    void ensureKnown(List<EventRow> rows) throws SQLException {
         if (!addMissing(rows, false)) {
             sync();
             addMissing(rows, true);
         }
     }
 
-    private boolean addMissing(List<SourceLog.Row> rows, boolean create) throws SQLException {
-        return addMissing(rows, Dictionary.USERS, SourceLog.Row::userCode, create)
-                & addMissing(rows, Dictionary.COMPUTERS, SourceLog.Row::computerCode, create)
-                & addMissing(rows, Dictionary.APPLICATIONS, SourceLog.Row::appCode, create)
-                & addMissing(rows, Dictionary.METADATA, SourceLog.Row::metadataCode, create)
-                & addMissing(rows, Dictionary.EVENTS, SourceLog.Row::eventCode, create);
+    private boolean addMissing(List<EventRow> rows, boolean create) throws SQLException {
+        return addMissing(rows, Dictionary.USERS, EventRow::userCode, create)
+                & addMissing(rows, Dictionary.COMPUTERS, EventRow::computerCode, create)
+                & addMissing(rows, Dictionary.APPLICATIONS, EventRow::appCode, create)
+                & addMissing(rows, Dictionary.METADATA, EventRow::metadataCode, create)
+                & addMissing(rows, Dictionary.EVENTS, EventRow::eventCode, create);
     }
 
-    private boolean addMissing(List<SourceLog.Row> rows, Dictionary dictionary,
-                               ToIntFunction<SourceLog.Row> codeOf, boolean create) throws SQLException {
+    private boolean addMissing(List<EventRow> rows, Dictionary dictionary,
+                               ToIntFunction<EventRow> codeOf, boolean create) throws SQLException {
         boolean complete = true;
-        for (SourceLog.Row row : rows) {
+        for (EventRow row : rows) {
             int code = codeOf.applyAsInt(row);
             if (code != 0 && !ids.get(dictionary).containsKey(code)) {
                 complete = false;
@@ -141,15 +152,7 @@ class DictionarySync {
 
     private void put(Dictionary dictionary, int code, Value value) throws SQLException {
         Map<Integer, Value> known = values.get(dictionary);
-        int id;
-        if (generation == 0) {
-            id = code;
-        } else {
-            id = known.entrySet().stream()
-                    .filter(e -> e.getValue().equals(value))
-                    .mapToInt(Map.Entry::getKey).min()
-                    .orElseGet(() -> known.keySet().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
-        }
+        int id = matching == Matching.CODE ? code : find(dictionary, code, value);
 
         Value current = known.get(id);
         if (current == null) {
@@ -157,8 +160,31 @@ class DictionarySync {
         } else if (!current.equals(value)) {
             update(dictionary, id, value);
         }
+        if (current != null && !current.equals(value)) {
+            idsByValue.get(dictionary).remove(current, id);
+        }
         known.put(id, value);
+        index(dictionary, id, value);
         ids.get(dictionary).put(code, id);
+    }
+
+    private int find(Dictionary dictionary, int code, Value value) {
+        Integer id = idsByValue.get(dictionary).get(value);
+        if (id == null && matching == Matching.UUID) {
+            id = idsByUuid.get(dictionary).get(value.uuid());
+            if (id == null) {
+                // Код встретился в записях раньше, чем в справочнике: заглушка получает настоящее имя
+                id = idsByValue.get(dictionary).get(new Value(placeholder(dictionary, code), uuid(dictionary, null)));
+            }
+        }
+        return id != null ? id : values.get(dictionary).keySet().stream().mapToInt(Integer::intValue).max().orElse(0) + 1;
+    }
+
+    private void index(Dictionary dictionary, int id, Value value) {
+        idsByValue.get(dictionary).merge(value, id, Math::min);
+        if (value.uuid() != null && !value.uuid().isEmpty() && !value.uuid().equals(EMPTY_UUID)) {
+            idsByUuid.get(dictionary).merge(value.uuid(), id, Math::min);
+        }
     }
 
     private void insert(Dictionary d, int id, Value value) throws SQLException {
@@ -176,9 +202,15 @@ class DictionarySync {
 
     private void update(Dictionary d, int id, Value value) throws SQLException {
         try (PreparedStatement stmt = conn.prepareStatement("UPDATE " + d.table + " SET " + d.nameColumn + " = ?"
-                + (d.hasUuid ? ", uuid = ?" : "") + " WHERE " + d.idColumn + " = ?")) {
+                + (d.hasUuid ? ", uuid = ?" : "")
+                // Название, поправленное вручную, остается
+                + (d == Dictionary.EVENTS ? ", event_human_name = CASE WHEN event_human_name = event_code THEN ? "
+                + "ELSE event_human_name END" : "") + " WHERE " + d.idColumn + " = ?")) {
             int index = 1;
             stmt.setString(index++, value.name());
+            if (d == Dictionary.EVENTS) {
+                stmt.setString(index++, humanName(value.name()));
+            }
             if (d.hasUuid) {
                 stmt.setString(index++, value.uuid());
             }
@@ -220,7 +252,7 @@ class DictionarySync {
     }
 
     /** null - событие без имени: в справочник оно попадает, только если на него ссылаются записи. */
-    private static String cleanName(Dictionary dictionary, SourceLog.Code code) {
+    private static String cleanName(Dictionary dictionary, JournalCodes.Code code) {
         String name = code.name() == null ? "Unknown" : code.name().replace("\"", "").trim();
         if (name.isEmpty() && !dictionary.hasUuid) {
             return dictionary == Dictionary.EVENTS ? null : placeholder(dictionary, code.code());

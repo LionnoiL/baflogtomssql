@@ -4,6 +4,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -19,10 +21,11 @@ public class InfoBases {
 
     public InfoBases(BasesProperties properties,
                      @Value("${app.sqlite.path:}") String sqlitePath,
-                     @Value("${app.mssql.url}") String mssqlUrl) {
+                     @Value("${app.mssql.url}") String mssqlUrl,
+                     @Value("${app.journal.start-date:}") String startDate) {
         if (properties.bases() == null || properties.bases().isEmpty()) {
             check(!isBlank(sqlitePath), "set SQLITE_PATH or list the bases in app.bases");
-            all = List.of(new InfoBase("main", "main", sqlitePath, mssqlUrl));
+            all = List.of(new InfoBase("main", "main", sqlitePath, mssqlUrl, date(startDate)));
             return;
         }
 
@@ -39,12 +42,12 @@ public class InfoBases {
             // Два журнала в одной базе MS SQL перемешались бы, один журнал в двух сервис удалял бы дважды
             check(databases.add(base.mssqlDb().trim().toLowerCase(Locale.ROOT)),
                     "mssql-db " + base.mssqlDb() + " is used twice");
-            check(journals.add(Path.of(base.sqlitePath()).toAbsolutePath().normalize()),
+            check(journals.add(JournalPath.identity(base.sqlitePath())),
                     "sqlite-path " + base.sqlitePath() + " is used twice");
         }
         all = properties.bases().stream()
                 .map(base -> new InfoBase(base.id(), isBlank(base.name()) ? base.id() : base.name(),
-                        base.sqlitePath(), withDatabase(mssqlUrl, base.mssqlDb().trim())))
+                        base.sqlitePath(), withDatabase(mssqlUrl, base.mssqlDb().trim()), date(base.startDate())))
                 .toList();
     }
 
@@ -59,6 +62,14 @@ public class InfoBases {
     static String withDatabase(String url, String database) {
         String rest = url.replaceAll("(?i);\\s*databaseName=[^;]*", "");
         return rest + (rest.endsWith(";") ? "" : ";") + "databaseName=" + database + ";";
+    }
+
+    private static LocalDate date(String value) {
+        try {
+            return isBlank(value) ? null : LocalDate.parse(value.trim());
+        } catch (DateTimeParseException e) {
+            throw new IllegalStateException("Invalid base configuration: start date '" + value + "' must look like 2026-03-04");
+        }
     }
 
     private static boolean isBlank(String value) {

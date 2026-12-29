@@ -48,7 +48,7 @@ public class BaseJobs implements SchedulingConfigurer {
     public void configureTasks(ScheduledTaskRegistrar registrar) {
         registrar.setTaskScheduler(taskScheduler());
         for (InfoBase base : bases.all()) {
-            registrar.addFixedDelayTask(() -> run(base, () -> migrationService.runMigration(base.sqlitePath())),
+            registrar.addFixedDelayTask(() -> run(base, () -> migrationService.runMigration(base.sqlitePath(), base.startDate())),
                     Duration.ofMillis(migrationIntervalMs));
             registrar.addFixedDelayTask(() -> run(base, cleanupService::cleanup),
                     Duration.ofMillis(cleanupIntervalMs));

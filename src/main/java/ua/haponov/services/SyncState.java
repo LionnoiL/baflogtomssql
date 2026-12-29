@@ -37,12 +37,23 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
     static SyncState resolve(SourceLog source, String path, Connection conn) throws SQLException {
         String currentPath = Path.of(path).toAbsolutePath().normalize().toString();
         SyncState stored = load(conn);
+        TextPosition text = TextPosition.load(conn);
         SyncState state = (stored != null ? stored : initial(source, conn)).withPath(currentPath);
         if (stored != null && stored.sourcePath != null && !samePath(stored.sourcePath, currentPath)) {
-            if (!stored.isSameJournal(source, conn)) {
-                throw new JournalChangedException(new JournalChange(stored.sourcePath, currentPath));
+            boolean same = text == null ? stored.isSameJournal(source, conn) : stored.lastSourceRowId == 0;
+            if (!same) {
+                throw new JournalChangedException(new JournalChange(stored.sourcePath, currentPath,
+                        text == null ? null : text.lastDate()));
             }
             log.info("Journal file has been moved from '{}' to '{}', continuing.", stored.sourcePath, currentPath);
+        }
+
+        if (text != null) {
+            state = afterTextJournal(state, text, source, conn);
+            state.save(conn);
+            TextPosition.delete(conn);
+            SourceCleanup.discardPending(conn);
+            return state;
         }
 
         String reason = state.lastSourceRowId == 0 ? null
@@ -56,6 +67,18 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
             state.save(conn);
         }
         return state;
+    }
+
+    /** Раньше база переносилась из текстового журнала: продолжаем со строк, которые новее перенесенных. */
+    private static SyncState afterTextJournal(SyncState state, TextPosition text, SourceLog source, Connection conn)
+            throws SQLException {
+        long start = text.lastDate() == null ? 0
+                : source.lastRowIdBefore(LogMigrationService.toTicks(text.lastDate().plusSeconds(1)));
+        long maxTarget = Math.max(maxTargetRowId(conn), state.lastSourceRowId);
+        log.warn("The journal is now in SQLite format. Last transferred record is dated {}, continuing after row {}; "
+                + "older records that were not transferred will not be loaded.", text.lastDate(), start);
+        return new SyncState(start, maxTarget - start, source.ticksAt(start), source.maxTicksUpTo(start),
+                state.generation + 1, state.sourcePath);
     }
 
     SyncState advance(List<SourceLog.Row> rows) {
@@ -72,7 +95,7 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
     }
 
     /** Path.equals сравнивает по правилам системы: в Windows без учета регистра. */
-    private static boolean samePath(String a, String b) {
+    static boolean samePath(String a, String b) {
         try {
             return Path.of(a).equals(Path.of(b));
         } catch (InvalidPathException e) {
@@ -121,7 +144,7 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
         }
     }
 
-    private static SyncState load(Connection conn) throws SQLException {
+    static SyncState load(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT last_source_row_id, row_id_offset, last_row_ticks, "
                      + "max_ticks, generation, source_path FROM SyncState WHERE id = 1")) {
@@ -216,7 +239,7 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
         return Duration.between(a, b).abs().compareTo(Duration.ofSeconds(1)) <= 0;
     }
 
-    private static long maxTargetRowId(Connection conn) throws SQLException {
+    static long maxTargetRowId(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT ISNULL(MAX(row_id), 0) FROM EventLogSync")) {
             rs.next();

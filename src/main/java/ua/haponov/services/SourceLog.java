@@ -17,14 +17,17 @@ import java.util.List;
  * файл меняет единственный метод - {@link #deleteRange}.
  */
 @Slf4j
-final class SourceLog implements AutoCloseable {
+final class SourceLog implements JournalCodes, AutoCloseable {
 
     record Row(long rowId, long date, int userCode, int eventCode, int computerCode, int appCode,
                int metadataCode, int severity, String comment, String dataInfo, String data,
                long transactionDate, int transactionId, int session) {
-    }
 
-    record Code(int code, String name, String uuid) {
+        EventRow toEvent(long targetRowId) {
+            return new EventRow(targetRowId, LogMigrationService.convertTicks(date), userCode, eventCode, computerCode,
+                    appCode, metadataCode, severity, comment, dataInfo, data,
+                    LogMigrationService.convertTicks(transactionDate), transactionId, session);
+        }
     }
 
     private static final String SELECT_ROWS = """
@@ -85,7 +88,8 @@ final class SourceLog implements AutoCloseable {
         return rows;
     }
 
-    List<Code> readCodes(String table, boolean withUuid) throws SQLException {
+    @Override
+    public List<Code> readCodes(String table, boolean withUuid) throws SQLException {
         List<Code> codes = new ArrayList<>();
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT code, name" + (withUuid ? ", uuid" : "")
@@ -111,6 +115,11 @@ final class SourceLog implements AutoCloseable {
 
     Long ticksAt(long rowId) throws SQLException {
         return queryLong("SELECT date FROM EventLog WHERE rowID = ?", rowId);
+    }
+
+    /** Номер последней строки с датой раньше указанной или 0. */
+    long lastRowIdBefore(long ticks) throws SQLException {
+        return orZero(queryLong("SELECT MAX(rowID) FROM EventLog WHERE date < ?", ticks));
     }
 
     Long maxTicksUpTo(long rowId) throws SQLException {

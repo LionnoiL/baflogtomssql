@@ -4,6 +4,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -11,6 +14,7 @@ import java.util.regex.Pattern;
 @Slf4j
 public class DataInfoDecoder {
 
+    private static final Charset WINDOWS_1251 = Charset.forName("windows-1251");
     private static final Pattern STRING_PATTERN = Pattern.compile("\"([^\"]*)\"");
 
     /**
@@ -38,18 +42,20 @@ public class DataInfoDecoder {
         return result.toString();
     }
 
+    /**
+     * В журнале SQLite кириллица внутри данных записана как UTF-8, прочитанный в Windows-1251.
+     * В текстовом журнале она нормальная: обратное преобразование для нее невозможно, и текст остается как есть.
+     */
     private static String fixEncoding(String text) {
-        try {
-            if (text.contains("Р") || text.contains("С")) {
-
-                byte[] bytes = text.getBytes("Windows-1251");
-                String decoded = new String(bytes, StandardCharsets.UTF_8);
-
-                return decoded;
-            }
-        } catch (Exception e) {
+        if (!text.contains("Р") && !text.contains("С")) {
+            return text;
         }
-        return text;
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .decode(WINDOWS_1251.newEncoder().encode(CharBuffer.wrap(text))).toString();
+        } catch (CharacterCodingException e) {
+            return text;
+        }
     }
 
     /**

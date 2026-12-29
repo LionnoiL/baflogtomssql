@@ -3,6 +3,7 @@ package ua.haponov.bases;
 import org.junit.jupiter.api.Test;
 import ua.haponov.bases.BasesProperties.Base;
 
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,14 +15,14 @@ class InfoBasesTest {
 
     @Test
     void singleBaseIsConfiguredAsBefore() {
-        InfoBases bases = new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL);
+        InfoBases bases = new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "");
         assertThat(bases.all()).containsExactly(new InfoBase("main", "main", "/j/1Cv8.lgd", URL));
-        assertThatThrownBy(() -> new InfoBases(new BasesProperties(null), "", URL)).hasMessageContaining("SQLITE_PATH");
+        assertThatThrownBy(() -> new InfoBases(new BasesProperties(null), "", URL, "")).hasMessageContaining("SQLITE_PATH");
     }
 
     @Test
     void eachBaseHasItsOwnDatabase() {
-        InfoBases bases = create(new Base("shop", "Магазин", "/a.lgd", "LogsShop"), new Base("hr", null, "/b.lgd", "Logs HR"));
+        InfoBases bases = create(new Base("shop", "Магазин", "/a.lgd", "LogsShop", null), new Base("hr", null, "/b.lgd", "Logs HR", null));
         assertThat(bases.find("shop").orElseThrow().mssqlUrl())
                 .isEqualTo("jdbc:sqlserver://host:1433;encrypt=false;databaseName=LogsShop;");
         assertThat(bases.find("hr").orElseThrow().name()).isEqualTo("hr");
@@ -30,14 +31,23 @@ class InfoBasesTest {
 
     @Test
     void dangerousConfigurationIsRefused() {
-        Base first = new Base("a", "A", "/a.lgd", "LogsA");
-        refused("used twice", first, new Base("a", "B", "/b.lgd", "LogsB"));
-        refused("used twice", first, new Base("b", "B", "/b.lgd", "logsa"));
-        refused("used twice", first, new Base("b", "B", "/x/../a.lgd", "LogsB"));
-        refused("id", new Base("a b", "A", "/a.lgd", "LogsA"));
-        refused("sqlite-path", new Base("a", "A", " ", "LogsA"));
-        refused("mssql-db", new Base("a", "A", "/a.lgd", null));
-        refused("mssql-db", new Base("a", "A", "/a.lgd", "x;user=sa"));
+        Base first = new Base("a", "A", "/a.lgd", "LogsA", null);
+        refused("used twice", first, new Base("a", "B", "/b.lgd", "LogsB", null));
+        refused("used twice", first, new Base("b", "B", "/b.lgd", "logsa", null));
+        refused("used twice", first, new Base("b", "B", "/x/../a.lgd", "LogsB", null));
+        refused("id", new Base("a b", "A", "/a.lgd", "LogsA", null));
+        refused("sqlite-path", new Base("a", "A", " ", "LogsA", null));
+        refused("mssql-db", new Base("a", "A", "/a.lgd", null, null));
+        refused("mssql-db", new Base("a", "A", "/a.lgd", "x;user=sa", null));
+    }
+
+    @Test
+    void textJournalSettings() {
+        assertThat(create(new Base("a", "A", "/a/1Cv8Log", "LogsA", " 2026-03-04 ")).all().get(0).startDate())
+                .isEqualTo(LocalDate.of(2026, 3, 4));
+        refused("start date", new Base("a", "A", "/a", "LogsA", "04.03.2026"));
+        // Папка журнала и файл в ней - один журнал
+        refused("used twice", new Base("a", "A", "/a/1Cv8Log", "LogsA", null), new Base("b", "B", "/a/1Cv8Log/1Cv8.lgf", "LogsB", null));
     }
 
     private static void refused(String message, Base... bases) {
@@ -45,6 +55,6 @@ class InfoBasesTest {
     }
 
     private static InfoBases create(Base... bases) {
-        return new InfoBases(new BasesProperties(List.of(bases)), "", URL);
+        return new InfoBases(new BasesProperties(List.of(bases)), "", URL, "");
     }
 }

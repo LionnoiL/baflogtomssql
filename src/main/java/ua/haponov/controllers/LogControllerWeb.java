@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import ua.haponov.bases.BaseContext;
 import ua.haponov.bases.InfoBases;
+import ua.haponov.bases.JournalPath;
 import ua.haponov.dto.*;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.JournalChangeService;
@@ -71,6 +72,7 @@ public class LogControllerWeb {
 
         model.addAttribute("bases", infoBases.all());
         model.addAttribute("currentBase", BaseContext.current());
+        model.addAttribute("textJournal", JournalPath.isTextJournal(BaseContext.current().sqlitePath()));
         model.addAttribute("journalChange", journalChangeService.current());
         model.addAttribute("severityLevels", severityLevels);
         model.addAttribute("appSources", appSources);

@@ -8,6 +8,6 @@ import java.util.List;
 @ConfigurationProperties("app")
 public record BasesProperties(List<Base> bases) {
 
-    public record Base(String id, String name, String sqlitePath, String mssqlDb) {
+    public record Base(String id, String name, String sqlitePath, String mssqlDb, String startDate) {
     }
 }

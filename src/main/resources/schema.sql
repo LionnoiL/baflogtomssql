@@ -110,6 +110,22 @@ IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('SyncState'
     ALTER TABLE SyncState ADD source_path NVARCHAR(1000)
 GO
 
+-- Точка продолжения для текстового журнала, всегда одна строка (см. TextPosition.java)
+IF OBJECT_ID('TextJournalState', 'U') IS NULL
+CREATE TABLE TextJournalState
+(
+    id          INT PRIMARY KEY CHECK (id = 1),
+    journal_id  NVARCHAR(100) NOT NULL,
+    file_name   NVARCHAR(100) NOT NULL,
+    file_offset BIGINT        NOT NULL,
+    last_start  BIGINT        NOT NULL,
+    last_hash   VARCHAR(64),
+    last_date   DATETIME2(3),
+    at_end      BIT           NOT NULL,
+    resync_date DATETIME2(3)
+)
+GO
+
 -- Перенесенные строки журнала, которые еще предстоит удалить из файла SQLite (номера rowID журнала)
 IF OBJECT_ID('PendingSourceDelete', 'U') IS NULL
 CREATE TABLE PendingSourceDelete

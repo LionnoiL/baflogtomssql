@@ -12,6 +12,7 @@ import ua.haponov.bases.BaseUnavailableException;
 import ua.haponov.bases.BasesHealth;
 import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.InfoBases;
+import ua.haponov.bases.JournalPath;
 import ua.haponov.bases.SchemaInitializer;
 import ua.haponov.dto.Event;
 import ua.haponov.dto.Log;
@@ -72,7 +73,7 @@ public class LogTools {
     }
 
     record SettingsDto(String base, boolean cleanupEnabled, int keepDays, List<EventDto> excludedEvents,
-                       boolean deleteFromJournalAfterTransfer, List<String> weekendDays,
+                       String journalFormat, Boolean deleteFromJournalAfterTransfer, List<String> weekendDays,
                        String nightStart, String nightEnd) {
     }
 
@@ -119,7 +120,8 @@ public class LogTools {
                 cleanupEnabled - включено ли удаление старых записей из MS SQL; keepDays - сколько дней они хранятся; \
                 excludedEvents - события, записи которых не удаляются; если cleanupEnabled = false, из MS SQL не удаляется ничего. \
                 deleteFromJournalAfterTransfer - удаляются ли записи из журнала самой 1С после переноса, \
-                от остальных настроек очистки не зависит. weekendDays, nightStart, nightEnd - выходные и ночное время \
+                от остальных настроек очистки не зависит; null - неприменимо: из текстового журнала (journalFormat = text) \
+                удалять записи нельзя. weekendDays, nightStart, nightEnd - выходные и ночное время \
                 для отчета о подозрительных действиях, null - ночное время не проверяется.""",
                 settingsParameters(), List.of("base"));
     }
@@ -150,8 +152,9 @@ public class LogTools {
         String nightStart = settingsService.getNightStartTime();
         String nightEnd = settingsService.getNightEndTime();
         boolean night = !nightStart.isEmpty() && !nightEnd.isEmpty(); // так же решает отчет
+        boolean text = JournalPath.isTextJournal(base.sqlitePath());
         return new SettingsDto(base.id(), settingsService.isCleanupEnabled(), settingsService.getCleanupDays(), excluded,
-                settingsService.isCleanupSQLiteEnabled(), weekend, night ? nightStart : null, night ? nightEnd : null);
+                text ? "text" : "sqlite", text ? null : settingsService.isCleanupSQLiteEnabled(), weekend, night ? nightStart : null, night ? nightEnd : null);
     }
 
     private static Map<String, Object> searchParameters() {
