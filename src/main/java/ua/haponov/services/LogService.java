@@ -18,6 +18,12 @@ import java.util.stream.Collectors;
 public class LogService {
 
     static final int MAX_PAGE_SIZE = 1000;
+
+    private static final String SELECT_LOGS = "SELECT els.row_id as id, els.event_date as timestamp, els.comment as message, els.data_info as dataInfo, " +
+            "u.user_name as userName, en.event_human_name as eventName, c.computer_name as computerName, " +
+            "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor " +
+            "FROM EventLogSync els ";
+
     // Меньше 5000 блокировок, чтобы MS SQL не блокировал таблицу целиком
     static final int DELETE_BATCH_SIZE = 4000;
 
@@ -82,10 +88,7 @@ public class LogService {
         String countSql = "SELECT COUNT(*) FROM EventLogSync els " + getJoins() + whereClause;
         Integer totalRows = jdbcTemplate.queryForObject(countSql, Integer.class, params.toArray());
 
-        String dataSql = "SELECT els.row_id as id, els.event_date as timestamp, els.comment as message, els.data_info as dataInfo, " +
-                "u.user_name as userName, en.event_human_name as eventName, c.computer_name as computerName, " +
-                "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor " +
-                "FROM EventLogSync els " + getJoins() + whereClause +
+        String dataSql = SELECT_LOGS + getJoins() + whereClause +
                 " ORDER BY els.row_id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
 
         params.add((long) page * size);
@@ -100,6 +103,22 @@ public class LogService {
                 "size", size,
                 "totalPages", (int) Math.ceil((double) totalRows / size)
         );
+    }
+
+    /** Последние записи по отбору, новые сначала. Общее количество не считается. */
+    public List<Log> findLatest(
+            int limit, String guid, String search, LocalDateTime from, LocalDateTime to,
+            List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
+            List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
+
+        StringBuilder whereClause = new StringBuilder(" WHERE 1=1 ");
+        List<Object> params = new ArrayList<>();
+        buildWhereClause(whereClause, params, guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds);
+        params.add(limit);
+
+        return jdbcTemplate.query(SELECT_LOGS + getJoins() + whereClause +
+                        " ORDER BY els.event_date DESC, els.row_id DESC OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY",
+                new BeanPropertyRowMapper<>(Log.class), params.toArray());
     }
 
     private String getJoins() {

@@ -8,6 +8,7 @@ import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -15,6 +16,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import ua.haponov.MssqlTestBase;
 import ua.haponov.bases.BasesHealth;
+import ua.haponov.mcp.McpConfig;
 import ua.haponov.services.CleanupService;
 import ua.haponov.services.LogMigrationService;
 
@@ -39,6 +41,8 @@ class SecurityConfigTest extends MssqlTestBase {
 
     @Autowired
     private MockMvc mvc;
+    @Autowired
+    private ApplicationContext context;
 
     // Фоновые задачи в этом тесте не нужны
     @MockBean
@@ -57,6 +61,7 @@ class SecurityConfigTest extends MssqlTestBase {
         registry.add("app.sqlite.path", () -> "target/no-such-journal.lgd");
         registry.add("app.security.username", () -> "admin");
         registry.add("app.security.password", () -> "test-password");
+        registry.add("app.mcp.token", () -> " ");
     }
 
     @Test
@@ -69,6 +74,16 @@ class SecurityConfigTest extends MssqlTestBase {
                 .andExpect(status().isUnauthorized());
         mvc.perform(get("/api/settings").with(httpBasic("admin", "wrong"))).andExpect(status().isUnauthorized());
         assertThat(count("Settings")).isZero();
+    }
+
+    /** Пустой токен выключает MCP: адреса /mcp нет, пустой Bearer никуда не пускает. */
+    @Test
+    void mcpIsOffWithoutToken() throws Exception {
+        assertThat(context.getBeanNamesForType(McpConfig.class)).isEmpty();
+        mvc.perform(post("/mcp").with(csrf()).header("Authorization", "Bearer ").content("{}"))
+                .andExpect(result -> assertThat(result.getResponse().getStatus()).isIn(302, 401));
+        mvc.perform(post("/mcp").with(csrf()).with(httpBasic("admin", "test-password")).content("{}"))
+                .andExpect(status().isNotFound());
     }
 
     @Test

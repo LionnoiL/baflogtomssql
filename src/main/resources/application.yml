@@ -3,6 +3,8 @@ app:
   security:
     username: ${APP_USERNAME}
     password: ${APP_PASSWORD}
+  mcp:
+    token: ${MCP_TOKEN:} # пустой - MCP-сервер выключен
   sqlite:
     path: ${SQLITE_PATH:} # для одной базы; список баз задается в app.bases, см. README
   mssql:
