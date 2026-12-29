@@ -145,6 +145,7 @@ public class LogTools {
             return event == null ? new EventDto(id, null, null) : new EventDto(id, event.getName(), event.getCode());
         }).toList();
         List<String> weekend = settingsService.getWeekendDays().stream()
+                .filter(day -> day >= 1 && day <= 7) // старые версии сохраняли значения без проверки
                 .map(day -> DayOfWeek.of(day).getDisplayName(TextStyle.FULL_STANDALONE, Locale.forLanguageTag("ru"))).toList();
         String nightStart = settingsService.getNightStartTime();
         String nightEnd = settingsService.getNightEndTime();

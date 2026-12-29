@@ -302,7 +302,7 @@ class McpServerTest extends MssqlTestBase {
 
         database("McpShop").update("""
                 INSERT INTO Settings (setting_key, setting_value) VALUES ('cleanup_enabled', 'true'), ('cleanup_days', '90'),
-                    ('cleanup_excluded_event_ids', '1,77'), ('cleanup_sqlite_enabled', 'true'), ('weekend_days', '6,7'),
+                    ('cleanup_excluded_event_ids', '1,77'), ('cleanup_sqlite_enabled', 'true'), ('weekend_days', '0,6,7,8'),
                     ('night_start_time', '')""");
         assertThat(settings("shop")).isEqualTo(json.readTree("""
                 {"base": "shop", "cleanupEnabled": true, "keepDays": 90,
