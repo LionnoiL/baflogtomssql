@@ -1,6 +1,5 @@
 package ua.haponov.services;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -10,16 +9,14 @@ import java.sql.*;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class LogMigrationService {
 
-    private static final Map<String, String> EVENT_NAME_MAP = Map.ofEntries(
+    static final Map<String, String> EVENT_NAME_MAP = Map.ofEntries(
             // --- ДОСТУП ---
             Map.entry("_$Access$_.Access", "Доступ. Доступ"),
             Map.entry("_$Access$_.AccessDenied", "Доступ. Отказ в доступе"),
@@ -124,387 +121,143 @@ public class LogMigrationService {
     );
 
     private static final long TICKS_AT_EPOCH = 62135596800L;
+    private static final long TICKS_PER_SECOND = 10_000L;
+    private static final String INSERT_SQL = """
+            INSERT INTO EventLogSync (row_id, event_date, user_id, event_id, computer_id, app_id, metadata_id,
+                                      severity, comment, data_info, search_content, data, transaction_date,
+                                      transaction_id, session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
 
-    @Value("${app.sqlite.path}")
-    private String sqlitePath;
-    @Value("${app.mssql.url}")
-    private String mssqlUrl;
-    @Value("${app.mssql.username}")
-    private String mssqlUser;
-    @Value("${app.mssql.password}")
-    private String mssqlPass;
-    @Value("${app.migration.batch-size}")
-    private int batchSize;
-    private boolean deleteAfterSync;
-
+    private final String sqlitePath;
+    private final String mssqlUrl;
+    private final String mssqlUser;
+    private final String mssqlPass;
+    private final int batchSize;
     private final SettingsService settingsService;
     private final DictionaryService dictionaryService;
+
+    public LogMigrationService(@Value("${app.sqlite.path}") String sqlitePath,
+                               @Value("${app.mssql.url}") String mssqlUrl,
+                               @Value("${app.mssql.username}") String mssqlUser,
+                               @Value("${app.mssql.password}") String mssqlPass,
+                               @Value("${app.migration.batch-size}") int batchSize,
+                               SettingsService settingsService,
+                               DictionaryService dictionaryService) {
+        this.sqlitePath = sqlitePath;
+        this.mssqlUrl = mssqlUrl;
+        this.mssqlUser = mssqlUser;
+        this.mssqlPass = mssqlPass;
+        this.batchSize = batchSize;
+        this.settingsService = settingsService;
+        this.dictionaryService = dictionaryService;
+    }
 
     @Scheduled(fixedDelayString = "${app.migration.interval-ms}")
     public void runMigration() {
 
         log.info("Starting migration cycle...");
 
-        deleteAfterSync = settingsService.isCleanupSQLiteEnabled();
-
-        String selectSql = """
-                  SELECT el.rowID, el.date, el.userCode, el.eventCode, el.computerCode, el.appCode,
-                      el.comment, el.severity, el.dataPresentation, el.metadataCodes, el.data, el.transactionDate,
-                      el.transactionID, el.session
-                  FROM EventLog el
-                  WHERE el.rowID > ? ORDER BY el.rowID ASC LIMIT ?
-                """;
-
-        String insertSql = """
-                INSERT INTO EventLogSync (row_id, event_date, user_id, event_id, computer_id, app_id, metadata_id,
-                                          severity, comment, data_info, search_content, data, transaction_date,
-                                          transaction_id, session_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """;
-
-        try (Connection sqliteConn = DriverManager.getConnection("jdbc:sqlite:" + sqlitePath);
+        try (SourceLog source = SourceLog.openReadOnly(sqlitePath);
              Connection mssqlConn = DriverManager.getConnection(mssqlUrl, mssqlUser, mssqlPass)) {
 
-            configureSqlite(sqliteConn);
-
             mssqlConn.setAutoCommit(false);
+            try {
+                migrate(source, mssqlConn);
+            } catch (Exception e) {
+                mssqlConn.rollback();
+                throw e;
+            }
+        } catch (Exception e) {
+            log.error("Error during migration: {}", e.getMessage());
+        }
+    }
 
-            syncMetadata(sqliteConn, mssqlConn);
-            syncUsers(sqliteConn, mssqlConn);
-            syncApplications(sqliteConn, mssqlConn);
-            syncComputers(sqliteConn, mssqlConn);
-            syncEventNames(sqliteConn, mssqlConn);
+    private void migrate(SourceLog source, Connection mssqlConn) throws SQLException {
+        SyncState state = SyncState.resolve(source, mssqlConn);
+        DictionarySync dictionaries = new DictionarySync(source, mssqlConn, state.generation());
+        dictionaries.sync();
+        mssqlConn.commit();
+        dictionaryService.refreshEventCache();
 
+        long total = 0;
+        List<SourceLog.Row> rows;
+        do {
+            rows = source.readAfter(state.lastSourceRowId(), batchSize);
+            if (rows.isEmpty()) {
+                break;
+            }
+
+            long startTime = System.currentTimeMillis();
+            dictionaries.ensureKnown(rows);
+            insert(mssqlConn, rows, state, dictionaries);
+            state = state.advance(rows);
+            state.save(mssqlConn);
             mssqlConn.commit();
+            total += rows.size();
 
-            dictionaryService.refreshEventCache();
+            long duration = System.currentTimeMillis() - startTime;
+            log.info("Successfully transferred {} records in {} ms (speed: {} rec/sec).",
+                    rows.size(), duration, rows.size() * 1000L / Math.max(duration, 1));
 
-            Map<Integer, String> metadataMap = getNameMap(mssqlConn, "Metadata", "metadata_id", "metadata_name");
-
-            long lastRowId = getLastId(mssqlConn);
-
-            try (PreparedStatement selectStmt = sqliteConn.prepareStatement(selectSql);
-                 PreparedStatement insertStmt = mssqlConn.prepareStatement(insertSql)) {
-
-                selectStmt.setLong(1, lastRowId);
-                selectStmt.setInt(2, batchSize);
-
-                try (ResultSet rs = selectStmt.executeQuery()) {
-
-                    long firstId = -1;
-                    long lastId = -1;
-                    int count = 0;
-                    List<Long> syncedIds = new ArrayList<>();
-
-                    while (rs.next()) {
-
-                        long rowId = rs.getLong("rowID");
-                        if (count == 0) firstId = rowId;
-                        lastId = rowId;
-
-                        int userId = rs.getInt("userCode");
-                        int eventId = rs.getInt("eventCode");
-                        int computerId = rs.getInt("computerCode");
-                        int appId = rs.getInt("appCode");
-                        int metadataId = rs.getInt("metadataCodes");
-                        String comment = rs.getString("comment");
-                        String dataInfo = rs.getString("dataPresentation");
-
-                        String searchContent = String.join(" ",
-                                metadataMap.getOrDefault(metadataId, ""),
-                                comment != null ? comment : "",
-                                dataInfo != null ? dataInfo : ""
-                        ).trim().replaceAll("\\s+", " ");
-
-                        insertStmt.setLong(1, rowId);
-                        insertStmt.setTimestamp(2, Timestamp.valueOf(convertTicks(rs.getLong("date"))));
-                        setOptionalInt(insertStmt, 3, userId);
-                        setOptionalInt(insertStmt, 4, eventId);
-                        setOptionalInt(insertStmt, 5, computerId);
-                        setOptionalInt(insertStmt, 6, appId);
-                        setOptionalInt(insertStmt, 7, metadataId);
-                        insertStmt.setInt(8, rs.getInt("severity"));
-                        insertStmt.setString(9, comment);
-                        insertStmt.setString(10, dataInfo);
-                        insertStmt.setString(11, searchContent);
-                        insertStmt.setString(12, format1CGuid(rs.getString("data")));
-                        insertStmt.setTimestamp(13, Timestamp.valueOf(convertTicks(rs.getLong("transactionDate"))));
-                        insertStmt.setInt(14, rs.getInt("transactionID"));
-                        insertStmt.setInt(15, rs.getInt("session"));
-
-                        if (deleteAfterSync) {
-                            syncedIds.add(rowId);
-                        }
-
-                        insertStmt.addBatch();
-                        count++;
-                    }
-
-                    if (count > 0) {
-                        long startTime = System.currentTimeMillis();
-
-                        insertStmt.executeBatch();
-                        mssqlConn.commit();
-
-                        long duration = System.currentTimeMillis() - startTime;
-                        log.info("Successfully transferred {} records in {} ms (speed: {} rec/sec).",
-                                count,
-                                duration,
-                                (count * 1000L / Math.max(duration, 1)));
-
-                        if (deleteAfterSync) {
-                            sqliteConn.setAutoCommit(false);
-                            try (PreparedStatement deleteStmt = sqliteConn.prepareStatement(
-                                    "DELETE FROM EventLog WHERE rowID >= ? AND rowID <= ?")) {
-                                deleteStmt.setLong(1, firstId);
-                                deleteStmt.setLong(2, lastId);
-
-                                int deletedCount = deleteStmt.executeUpdate();
-                                sqliteConn.commit();
-                                log.info("Cleared {} records in SQLite with ID range [{} - {}].", deletedCount, firstId, lastId);
-
-                                try (Statement stmt = sqliteConn.createStatement()) {
-                                    stmt.execute("PRAGMA incremental_vacuum(100);");
-                                }
-
-
-                            } catch (Exception e) {
-                                sqliteConn.rollback();
-                                throw e;
-                            } finally {
-                                sqliteConn.setAutoCommit(true);
-                            }
-                        }
-
-                    } else {
-                        log.info("No new records found.");
-                    }
-                } catch (Exception e) {
-                    mssqlConn.rollback();
-                    throw e;
-                } finally {
-                    mssqlConn.setAutoCommit(true);
-                }
+            // Настройка перечитывается для каждой пачки: догоняющий перенос может идти долго
+            if (settingsService.isCleanupSQLiteEnabled()) {
+                long firstId = rows.get(0).rowId();
+                int deleted = SourceLog.deleteRange(sqlitePath, firstId, state.lastSourceRowId());
+                log.info("Cleared {} records in SQLite with ID range [{} - {}].",
+                        deleted, firstId, state.lastSourceRowId());
             }
-        } catch (SQLException e) {
-            log.error("SQL error during migration: {}", e.getMessage());
+        } while (rows.size() == batchSize && !Thread.currentThread().isInterrupted());
+
+        if (total == 0) {
+            log.info("No new records found.");
         }
     }
 
-    private void configureSqlite(Connection conn) throws SQLException {
-        try (Statement stmt = conn.createStatement()) {
-            ResultSet rs = stmt.executeQuery("PRAGMA auto_vacuum;");
-            if (rs.next() && rs.getInt(1) != 2) { // 2 = INCREMENTAL
-                stmt.execute("PRAGMA auto_vacuum = INCREMENTAL;");
-                stmt.execute("VACUUM;");
-                log.info("SQLite switched to INCREMENTAL auto-vacuum mode.");
+    private void insert(Connection conn, List<SourceLog.Row> rows, SyncState state,
+                        DictionarySync dictionaries) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement(INSERT_SQL)) {
+            for (SourceLog.Row row : rows) {
+                String searchContent = String.join(" ",
+                        dictionaries.metadataName(row.metadataCode()),
+                        row.comment() != null ? row.comment() : "",
+                        row.dataInfo() != null ? row.dataInfo() : ""
+                ).trim().replaceAll("\\s+", " ");
+
+                stmt.setLong(1, row.rowId() + state.rowIdOffset());
+                stmt.setTimestamp(2, Timestamp.valueOf(convertTicks(row.date())));
+                setOptionalInt(stmt, 3, dictionaries.userId(row.userCode()));
+                setOptionalInt(stmt, 4, dictionaries.eventId(row.eventCode()));
+                setOptionalInt(stmt, 5, dictionaries.computerId(row.computerCode()));
+                setOptionalInt(stmt, 6, dictionaries.appId(row.appCode()));
+                setOptionalInt(stmt, 7, dictionaries.metadataId(row.metadataCode()));
+                stmt.setInt(8, row.severity());
+                stmt.setString(9, row.comment());
+                stmt.setString(10, row.dataInfo());
+                stmt.setString(11, searchContent);
+                stmt.setString(12, format1CGuid(row.data()));
+                stmt.setTimestamp(13, Timestamp.valueOf(convertTicks(row.transactionDate())));
+                stmt.setInt(14, row.transactionId());
+                stmt.setInt(15, row.session());
+                stmt.addBatch();
             }
+            stmt.executeBatch();
         }
     }
 
-    private void setOptionalInt(PreparedStatement stmt, int index, int value) throws SQLException {
-        if (value == 0) {
+    private void setOptionalInt(PreparedStatement stmt, int index, Integer value) throws SQLException {
+        if (value == null) {
             stmt.setNull(index, Types.INTEGER);
         } else {
             stmt.setInt(index, value);
         }
     }
 
-    private void syncMetadata(Connection sqliteConn, Connection mssqlConn) throws SQLException {
-        String selectSql = "SELECT code, name, uuid FROM MetadataCodes";
-        String mergeSql = """
-                MERGE INTO Metadata AS target
-                USING (SELECT ? AS metadata_id, ? AS metadata_name, ? AS uuid) AS source
-                ON (target.metadata_id = source.metadata_id)
-                WHEN MATCHED THEN
-                    UPDATE SET target.metadata_name = source.metadata_name, target.uuid = source.uuid
-                WHEN NOT MATCHED THEN
-                    INSERT (metadata_id, metadata_name, uuid)
-                    VALUES (source.metadata_id, source.metadata_name, source.uuid);
-                """;
-
-        try (PreparedStatement selectStmt = sqliteConn.prepareStatement(selectSql);
-             ResultSet rs = selectStmt.executeQuery();
-             PreparedStatement mergeStmt = mssqlConn.prepareStatement(mergeSql)) {
-
-            int count = 0;
-            while (rs.next()) {
-                mergeStmt.setInt(1, rs.getInt("code"));
-                mergeStmt.setString(2, cleanQuotes(rs.getString("name")));
-                mergeStmt.setString(3, rs.getString("uuid"));
-                mergeStmt.addBatch();
-                count++;
-            }
-
-            if (count > 0) {
-                mergeStmt.executeBatch();
-            }
-        }
-    }
-
-    private void syncUsers(Connection sqliteConn, Connection mssqlConn) throws SQLException {
-        String selectSql = "SELECT code, name, uuid FROM UserCodes";
-        String mergeSql = """
-                MERGE INTO Users AS target
-                USING (SELECT ? AS user_id, ? AS user_name, ? AS uuid) AS source
-                ON (target.user_id = source.user_id)
-                WHEN MATCHED THEN
-                    UPDATE SET target.user_name = source.user_name, target.uuid = source.uuid
-                WHEN NOT MATCHED THEN
-                    INSERT (user_id, user_name, uuid)
-                    VALUES (source.user_id, source.user_name, source.uuid);
-                """;
-
-        try (PreparedStatement selectStmt = sqliteConn.prepareStatement(selectSql);
-             ResultSet rs = selectStmt.executeQuery();
-             PreparedStatement mergeStmt = mssqlConn.prepareStatement(mergeSql)) {
-
-            int count = 0;
-            while (rs.next()) {
-                mergeStmt.setInt(1, rs.getInt("code"));
-                mergeStmt.setString(2, cleanQuotes(rs.getString("name")));
-                mergeStmt.setString(3, rs.getString("uuid"));
-                mergeStmt.addBatch();
-                count++;
-            }
-
-            if (count > 0) {
-                mergeStmt.executeBatch();
-            }
-        }
-    }
-
-    private void syncApplications(Connection sqliteConn, Connection mssqlConn) throws SQLException {
-        String selectSql = "SELECT code, name FROM AppCodes";
-        String mergeSql = """
-                MERGE INTO Applications AS target
-                USING (SELECT ? AS app_id, ? AS app_name) AS source
-                ON (target.app_id = source.app_id)
-                WHEN MATCHED THEN
-                    UPDATE SET target.app_name = source.app_name
-                WHEN NOT MATCHED THEN
-                    INSERT (app_id, app_name)
-                    VALUES (source.app_id, source.app_name);
-                """;
-
-        try (PreparedStatement selectStmt = sqliteConn.prepareStatement(selectSql);
-             ResultSet rs = selectStmt.executeQuery();
-             PreparedStatement mergeStmt = mssqlConn.prepareStatement(mergeSql)) {
-
-            int count = 0;
-            while (rs.next()) {
-                int code = rs.getInt("code");
-                String name = cleanQuotes(rs.getString("name"));
-
-                if (name == null || name.trim().isEmpty()) {
-                    name = "Unknown App (" + code + ")";
-                }
-
-                mergeStmt.setInt(1, code);
-                mergeStmt.setString(2, name);
-                mergeStmt.addBatch();
-                count++;
-            }
-
-            if (count > 0) {
-                mergeStmt.executeBatch();
-            }
-        }
-    }
-
-    private void syncComputers(Connection sqliteConn, Connection mssqlConn) throws SQLException {
-        String selectSql = "SELECT code, name FROM ComputerCodes";
-        String mergeSql = """
-                MERGE INTO Computers AS target
-                USING (SELECT ? AS computer_id, ? AS computer_name) AS source
-                ON (target.computer_id = source.computer_id)
-                WHEN MATCHED THEN
-                    UPDATE SET target.computer_name = source.computer_name
-                WHEN NOT MATCHED THEN
-                    INSERT (computer_id, computer_name)
-                    VALUES (source.computer_id, source.computer_name);
-                """;
-
-        try (PreparedStatement selectStmt = sqliteConn.prepareStatement(selectSql);
-             ResultSet rs = selectStmt.executeQuery();
-             PreparedStatement mergeStmt = mssqlConn.prepareStatement(mergeSql)) {
-
-            int count = 0;
-            while (rs.next()) {
-                int code = rs.getInt("code");
-                String name = cleanQuotes(rs.getString("name"));
-
-                if (name == null || name.trim().isEmpty()) {
-                    name = "Unknown Computer (" + code + ")";
-                }
-
-                mergeStmt.setInt(1, code);
-                mergeStmt.setString(2, name);
-                mergeStmt.addBatch();
-                count++;
-            }
-
-            if (count > 0) {
-                mergeStmt.executeBatch();
-            }
-        }
-    }
-
-    private void syncEventNames(Connection sqliteConn, Connection mssqlConn) throws SQLException {
-        String selectSql = "SELECT code, name FROM EventCodes";
-        String mergeSql = """
-                MERGE INTO EventNames AS target
-                USING (SELECT ? AS event_id, ? AS event_code, ? AS event_human_name) AS source
-                ON (target.event_id = source.event_id)
-                WHEN MATCHED AND (target.event_human_name IS NULL OR target.event_human_name = '') THEN
-                    UPDATE SET target.event_code = source.event_code, 
-                               target.event_human_name = source.event_human_name
-                WHEN NOT MATCHED THEN
-                    INSERT (event_id, event_code, event_human_name)
-                    VALUES (source.event_id, source.event_code, source.event_human_name);
-                """;
-
-        try (PreparedStatement selectStmt = sqliteConn.prepareStatement(selectSql);
-             ResultSet rs = selectStmt.executeQuery();
-             PreparedStatement mergeStmt = mssqlConn.prepareStatement(mergeSql)) {
-
-            int count = 0;
-            while (rs.next()) {
-                int codeId = rs.getInt("code");
-                String codeStr = cleanQuotes(rs.getString("name"));
-
-                if (codeStr != null && !codeStr.trim().isEmpty()) {
-                    String humanName = EVENT_NAME_MAP.getOrDefault(codeStr, codeStr);
-
-                    mergeStmt.setInt(1, codeId);
-                    mergeStmt.setString(2, codeStr);
-                    mergeStmt.setString(3, humanName);
-                    mergeStmt.addBatch();
-                    count++;
-                }
-            }
-
-            if (count > 0) {
-                mergeStmt.executeBatch();
-            }
-        }
-    }
-
-    private String cleanQuotes(String value) {
-        if (value == null) return "Unknown";
-        return value.replace("\"", "").trim();
-    }
-
-    private LocalDateTime convertTicks(long ticks) {
-        long seconds = (ticks / 10000) - TICKS_AT_EPOCH;
-        return LocalDateTime.ofInstant(Instant.ofEpochSecond(seconds), ZoneId.systemDefault());
-    }
-
-    private long getLastId(Connection conn) throws SQLException {
-        try (Statement stmt = conn.createStatement()) {
-            ResultSet rs = stmt.executeQuery("SELECT ISNULL(MAX(row_id), 0) FROM EventLogSync");
-            return rs.next() ? rs.getLong(1) : 0;
-        }
+    /** Время в журнале - десятитысячные доли секунды от 01.01.0001. */
+    static LocalDateTime convertTicks(long ticks) {
+        long seconds = Math.floorDiv(ticks, TICKS_PER_SECOND) - TICKS_AT_EPOCH;
+        long nanos = Math.floorMod(ticks, TICKS_PER_SECOND) * (1_000_000_000L / TICKS_PER_SECOND);
+        return LocalDateTime.ofInstant(Instant.ofEpochSecond(seconds, nanos), ZoneId.systemDefault());
     }
 
     /**
@@ -528,16 +281,5 @@ public class LogMigrationService {
         String part5 = rawGuid.substring(4, 16);
 
         return part1 + "-" + part2 + "-" + part3 + "-" + part4 + "-" + part5;
-    }
-
-    private Map<Integer, String> getNameMap(Connection conn, String table, String idCol, String nameCol) throws SQLException {
-        Map<Integer, String> map = new java.util.HashMap<>();
-        try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT " + idCol + ", " + nameCol + " FROM " + table)) {
-            while (rs.next()) {
-                map.put(rs.getInt(1), rs.getString(2));
-            }
-        }
-        return map;
     }
 }

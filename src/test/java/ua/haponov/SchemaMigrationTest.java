@@ -26,4 +26,20 @@ class SchemaMigrationTest extends MssqlTestBase {
         assertThat(jdbc.queryForList("SELECT comment FROM ViewEventLog ORDER BY row_id", String.class))
                 .containsExactly("старая запись", longText);
     }
+
+    @Test
+    void dropsUniqueConstraintsAndWidensDictionariesOfExistingDatabase() throws Exception {
+        jdbc.execute("DROP TABLE EventLogSync");
+        jdbc.execute("DROP TABLE EventNames");
+        jdbc.execute("CREATE TABLE EventNames (event_id INT PRIMARY KEY, event_code VARCHAR(255) UNIQUE NOT NULL, "
+                + "event_human_name NVARCHAR(255))");
+        jdbc.execute("ALTER TABLE Users ADD UNIQUE (uuid)");
+        jdbc.update("INSERT INTO EventNames VALUES (1, 'code', N'Имя')");
+
+        applySchema();
+
+        jdbc.update("INSERT INTO EventNames VALUES (2, N'code', N'Имя'), (3, ?, NULL)", "Ж".repeat(1000));
+        jdbc.update("INSERT INTO Users VALUES (1, 'a', 'u'), (2, 'b', 'u')");
+        assertThat(count("EventNames")).isEqualTo(3);
+    }
 }

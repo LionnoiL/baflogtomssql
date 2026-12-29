@@ -31,8 +31,8 @@ public abstract class MssqlTestBase {
     }
 
     @BeforeEach
-    void cleanDatabase() {
-        for (String table : new String[]{"EventLogSync", "Users", "Computers", "Applications",
+    protected void cleanDatabase() {
+        for (String table : new String[]{"EventLogSync", "SyncState", "Users", "Computers", "Applications",
                 "Metadata", "EventNames", "Settings"}) {
             jdbc.update("DELETE FROM " + table);
         }

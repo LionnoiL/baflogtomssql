@@ -84,15 +84,6 @@
         <build>
             <plugins>
                 <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-surefire-plugin</artifactId>
-                    <configuration>
-                        <!-- Каждый класс тестов - в своей JVM и со своим контейнером MS SQL -->
-                        <forkCount>2</forkCount>
-                        <reuseForks>false</reuseForks>
-                    </configuration>
-                </plugin>
-                <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <configuration>
