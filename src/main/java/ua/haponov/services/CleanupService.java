@@ -19,13 +19,28 @@ public class CleanupService {
     @Scheduled(fixedDelayString = "${app.cleanup.interval-ms}")
     public void cleanup() {
 
+        int days;
+        List<Integer> excludedIds;
+        try {
+            if (!settingsService.isCleanupEnabled()) {
+                log.info("Cleanup is disabled in settings, skipping.");
+                return;
+            }
+            days = settingsService.getCleanupDays();
+            excludedIds = settingsService.getExcludedEventIds();
+        } catch (Exception e) {
+            log.error("Cleanup skipped: failed to read settings: {}", e.getMessage());
+            return;
+        }
+
+        if (days < 1) {
+            log.error("Cleanup skipped: invalid cleanup_days value {}.", days);
+            return;
+        }
+
         log.info("Starting cleanup...");
 
-        int days = settingsService.getCleanupDays();
-        LocalDateTime thresholdDate = LocalDateTime.now().minusDays(days);
-        List<Integer> excludedIds = settingsService.getExcludedEventIds();
-
-        int deletedRows = logService.deleteLogs(thresholdDate, excludedIds);
+        int deletedRows = logService.deleteLogs(LocalDateTime.now().minusDays(days), excludedIds);
 
         log.info("Cleanup completed. Deleted {} rows older than {} days.", deletedRows, days);
     }

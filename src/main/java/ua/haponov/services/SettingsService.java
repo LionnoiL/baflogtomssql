@@ -16,13 +16,14 @@ public class SettingsService {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Значение по умолчанию возвращается, только если настройки нет в таблице.
+     * Ошибка чтения БД пробрасывается: по значению по умолчанию нельзя ничего удалять.
+     */
     public String getSetting(String key, String defaultValue) {
-        try {
-            String sql = "SELECT setting_value FROM Settings WHERE setting_key = ?";
-            return jdbcTemplate.queryForObject(sql, String.class, key);
-        } catch (Exception e) {
-            return defaultValue;
-        }
+        List<String> values = jdbcTemplate.queryForList(
+                "SELECT setting_value FROM Settings WHERE setting_key = ?", String.class, key);
+        return values.isEmpty() || values.get(0) == null ? defaultValue : values.get(0);
     }
 
     public Map<String, String> getAllSettings() {
