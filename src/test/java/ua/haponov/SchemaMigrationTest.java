@@ -9,17 +9,21 @@ class SchemaMigrationTest extends MssqlTestBase {
     /** База от прежней версии: узкие колонки, в таблице есть данные. */
     @Test
     void widensColumnsOfExistingDatabase() throws Exception {
+        jdbc.execute("DROP INDEX IX_EventLogSync_DataKey_Date ON EventLogSync");
+        jdbc.execute("ALTER TABLE EventLogSync DROP COLUMN data_key");
         jdbc.execute("ALTER TABLE EventLogSync ALTER COLUMN comment NVARCHAR(4000)");
         jdbc.execute("ALTER TABLE EventLogSync ALTER COLUMN data_info NVARCHAR(1000)");
         jdbc.execute("ALTER TABLE EventLogSync ALTER COLUMN data NVARCHAR(4000)");
-        jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, comment) "
-                + "VALUES (1, GETDATE(), GETDATE(), N'старая запись')");
+        jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, comment, data) "
+                + "VALUES (1, GETDATE(), GETDATE(), N'старая запись', '8c5f3e0a-1111-2222-3333-444455556666')");
 
         applySchema();
         applySchema(); // повторный запуск ничего не ломает
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('EventLogSync') "
                 + "AND name IN ('comment', 'data_info', 'data') AND max_length = -1", Integer.class)).isEqualTo(3);
+        assertThat(jdbc.queryForObject("SELECT row_id FROM EventLogSync WITH (INDEX(IX_EventLogSync_DataKey_Date)) "
+                + "WHERE data_key = '8c5f3e0a-1111-2222-3333-444455556666'", Integer.class)).isEqualTo(1);
         String longText = "я".repeat(100_000);
         jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, comment, data_info, data) "
                 + "VALUES (2, GETDATE(), GETDATE(), ?, ?, ?)", longText, longText, longText);

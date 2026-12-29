@@ -19,10 +19,11 @@ public class LogService {
 
     static final int MAX_PAGE_SIZE = 1000;
 
+    private static final int GUID_LENGTH = 36;
+
     private static final String SELECT_LOGS = "SELECT els.row_id as id, els.event_date as timestamp, els.comment as message, els.data_info as dataInfo, " +
             "u.user_name as userName, en.event_human_name as eventName, c.computer_name as computerName, " +
-            "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor " +
-            "FROM EventLogSync els ";
+            "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor ";
 
     // Меньше 5000 блокировок, чтобы MS SQL не блокировал таблицу целиком
     static final int DELETE_BATCH_SIZE = 4000;
@@ -81,22 +82,9 @@ public class LogService {
         page = Math.max(page, 0);
         size = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
 
-        StringBuilder whereClause = new StringBuilder(" WHERE 1=1 ");
-        List<Object> params = new ArrayList<>();
-
-        buildWhereClause(whereClause, params, guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds);
-
-        String countSql = "SELECT COUNT(*) FROM EventLogSync els " + getJoins() + whereClause;
-        Integer totalRows = jdbcTemplate.queryForObject(countSql, Integer.class, params.toArray());
-
-        // Сортировка по дате идет по индексу; по одному row_id сервер просматривал бы таблицу с начала
-        String dataSql = SELECT_LOGS + getJoins() + whereClause +
-                " ORDER BY els.event_date, els.row_id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
-
-        params.add((long) page * size);
-        params.add(size);
-
-        List<Log> logs = jdbcTemplate.query(dataSql, params.toArray(), new BeanPropertyRowMapper<>(Log.class));
+        Filter filter = filter(guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds);
+        List<Log> logs = findPage(filter, "ASC", (long) page * size, size);
+        int totalRows = total(filter, page, size, logs.size());
 
         return Map.of(
                 "content", logs,
@@ -113,14 +101,99 @@ public class LogService {
             List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
             List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
 
-        StringBuilder whereClause = new StringBuilder(" WHERE 1=1 ");
-        List<Object> params = new ArrayList<>();
-        buildWhereClause(whereClause, params, guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds);
-        params.add(limit);
+        return findPage(filter(guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds),
+                "DESC", 0, limit);
+    }
 
-        return jdbcTemplate.query(SELECT_LOGS + getJoins() + whereClause +
-                        " ORDER BY els.event_date DESC, els.row_id DESC OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY",
+    /** Отбор по EventLogSync els. */
+    private record Filter(String from, List<Object> params, String option) {
+    }
+
+    /**
+     * Сначала находит по индексу номера нужной страницы и только потом читает сами записи: иначе для далекой
+     * страницы сервер прочитал бы и все предыдущие.
+     */
+    private List<Log> findPage(Filter filter, String direction, long offset, int size) {
+        String order = " ORDER BY els.event_date " + direction + ", els.row_id " + direction;
+        List<Object> params = new ArrayList<>(filter.params());
+        params.add(offset);
+        params.add(size);
+        return jdbcTemplate.query(SELECT_LOGS + "FROM (SELECT els.row_id" + filter.from() + order
+                        + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) page JOIN EventLogSync els ON els.row_id = page.row_id "
+                        + getJoins() + order + filter.option(),
                 new BeanPropertyRowMapper<>(Log.class), params.toArray());
+    }
+
+    /** На неполной странице количество уже известно, отдельный подсчет - второй такой же поиск - не нужен. */
+    private int total(Filter filter, int page, int size, int found) {
+        if (found < size && (found > 0 || page == 0)) {
+            return page * size + found;
+        }
+        return jdbcTemplate.queryForObject("SELECT COUNT(*)" + filter.from() + filter.option(), Integer.class, filter.params().toArray());
+    }
+
+    private Filter filter(String guid, String search, LocalDateTime from, LocalDateTime to,
+                          List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
+                          List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
+        StringBuilder where = new StringBuilder(" WHERE 1=1 ");
+        List<Object> params = new ArrayList<>();
+
+        if (from != null) {
+            where.append(" AND els.event_date >= ? ");
+            params.add(from);
+        }
+        if (to != null) {
+            where.append(" AND els.event_date <= ? ");
+            params.add(to);
+        }
+        boolean hasPeriod = !params.isEmpty();
+        String period = where.toString();
+        List<Object> periodParams = List.copyOf(params);
+
+        addInClause(where, params, "els.computer_id", computerIds);
+        addInClause(where, params, "els.user_id", userIds);
+        addInClause(where, params, "els.app_id", appIds);
+        addInClause(where, params, "els.event_id", eventIds);
+        addInClause(where, params, "els.severity", severityIds);
+        addInClause(where, params, "els.metadata_id", metadataIds);
+        if (guid != null && !guid.isBlank()) {
+            // data_key - короткая копия data с индексом, есть только у значений длиной с GUID
+            where.append(guid.length() == GUID_LENGTH ? " AND els.data_key = ? " : " AND els.data = ? ");
+            params.add(guid);
+        }
+
+        String hint = "";
+        String option = "";
+        if (search != null && !search.isBlank()) {
+            // Просмотр не должен занимать все ядра сервера, на котором работает и 1С
+            option = " OPTION (MAXDOP 4)";
+            if (params.size() == periodParams.size()) {
+                // Других отборов нет, просматривать придется весь период. Без подсказки (1 - кластерный индекс)
+                // сервер может искать каждую запись периода отдельно, это на порядок дольше
+                hint = " WITH (INDEX(1)) ";
+            }
+            if (hasPeriod) {
+                addRowRange(where, params, period, periodParams);
+            }
+            // Двоичное сравнение в верхнем регистре тоже не различает регистр, но в несколько раз быстрее обычного
+            where.append(" AND UPPER(els.search_content) COLLATE Latin1_General_BIN2 LIKE UPPER(?) COLLATE Latin1_General_BIN2 ");
+            params.add("%" + search + "%");
+        }
+        return new Filter(" FROM EventLogSync els" + hint + where, params, option);
+    }
+
+    /**
+     * Таблица упорядочена по row_id, а записи одного периода лежат в ней рядом: границы номеров не дают
+     * просматривать остальные годы. COUNT(*) нужен, чтобы сервер прошел по индексу даты: один MIN он ищет
+     * просмотром таблицы с начала до первой подходящей даты.
+     */
+    private void addRowRange(StringBuilder where, List<Object> params, String period, List<Object> periodParams) {
+        long[] range = jdbcTemplate.queryForObject(
+                "SELECT ISNULL(MIN(els.row_id), 0), ISNULL(MAX(els.row_id), -1), COUNT(*) FROM EventLogSync els" + period,
+                (rs, rowNum) -> new long[]{rs.getLong(1), rs.getLong(2)}, periodParams.toArray());
+        where.append(" AND els.row_id BETWEEN ? AND ? ");
+        params.add(range[0]);
+        params.add(range[1]);
     }
 
     private String getJoins() {
@@ -132,41 +205,6 @@ public class LogService {
                 LEFT JOIN Metadata m ON els.metadata_id = m.metadata_id
                 LEFT JOIN SeverityLevels sl ON els.severity = sl.severity_id
                 """;
-    }
-
-    private void buildWhereClause(StringBuilder where, List<Object> params, String guid, String search,
-                                  LocalDateTime from, LocalDateTime to,
-                                  List<Integer> computerIds, List<Integer> userIds,
-                                  List<Integer> appIds, List<Integer> eventIds,
-                                  List<Integer> severityIds, List<Integer> metadataIds) {
-
-        if (guid != null && !guid.isBlank()) {
-            where.append(" AND els.data = ? ");
-            params.add(guid);
-        }
-        if (from != null) {
-            where.append(" AND els.event_date >= ? ");
-            params.add(from);
-        }
-        if (to != null) {
-            where.append(" AND els.event_date <= ? ");
-            params.add(to);
-        }
-
-        addInClause(where, params, "els.computer_id", computerIds);
-        addInClause(where, params, "els.user_id", userIds);
-        addInClause(where, params, "els.app_id", appIds);
-        addInClause(where, params, "els.event_id", eventIds);
-        addInClause(where, params, "els.severity", severityIds);
-        addInClause(where, params, "els.metadata_id", metadataIds);
-
-        if (search != null && !search.isBlank()) {
-            String pattern = "%" + search + "%";
-            where.append("""
-                    AND (els.search_content LIKE ?)
-                    """);
-            params.add(pattern);
-        }
     }
 
     private void addInClause(StringBuilder where, List<Object> params, String column, List<Integer> ids) {

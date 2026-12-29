@@ -202,6 +202,21 @@ ALTER TABLE EventLogSync
 END
 GO
 
+-- Поиск по GUID: data целиком не индексируется. Колонка вычисляемая, место занимает только индекс
+IF NOT EXISTS (SELECT * FROM sys.columns
+               WHERE object_id = OBJECT_ID('EventLogSync')
+               AND name = 'data_key')
+    ALTER TABLE EventLogSync
+        ADD data_key AS CASE WHEN LEN(data) = 36 THEN CAST(data AS NVARCHAR(36)) END
+GO
+
+IF NOT EXISTS (SELECT * FROM sys.indexes
+               WHERE name = 'IX_EventLogSync_DataKey_Date'
+               AND object_id = OBJECT_ID('EventLogSync'))
+    CREATE INDEX IX_EventLogSync_DataKey_Date
+        ON EventLogSync (data_key, event_date) WITH (DATA_COMPRESSION = PAGE)
+GO
+
 IF OBJECT_ID('ViewEventLog', 'V') IS NOT NULL
 DROP VIEW ViewEventLog
     GO
