@@ -2,9 +2,11 @@ package ua.haponov.services;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.BaseRemoved;
 
 import java.util.Map;
 import java.util.Objects;
@@ -49,6 +51,11 @@ public class JournalChangeService {
         log.warn("New journal path is confirmed by the user: '{}' instead of '{}'.", path, change.previousPath());
         resolved();
         return true;
+    }
+
+    @EventListener
+    void forget(BaseRemoved base) {
+        pending.remove(base.id());
     }
 
     private static String key() {

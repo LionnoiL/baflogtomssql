@@ -3,9 +3,11 @@ package ua.haponov.services;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.BaseRemoved;
 import ua.haponov.dto.*;
 
 import java.util.List;
@@ -57,6 +59,11 @@ public class DictionaryService {
                 "SELECT event_id FROM EventNames WHERE event_code LIKE ?", Integer.class, codePattern);
     }
 
+    @EventListener
+    void forget(BaseRemoved base) {
+        eventIds.remove(base.id());
+    }
+
     private static String cacheKey() {
         return Objects.requireNonNullElse(BaseContext.currentId(), "");
     }
@@ -80,13 +87,19 @@ public class DictionaryService {
      */
     public List<Event> getKnownEvents() {
         Map<String, Event> events = new TreeMap<>();
-        LogMigrationService.EVENT_NAME_MAP.forEach((code, name) -> events.put(code, event(null, code, name)));
+        standardEvents().forEach(event -> events.put(event.getCode(), event));
         for (Event event : getEventNames()) {
             if (!event.getCode().startsWith(DictionarySync.UNKNOWN_EVENT)) {
                 events.put(event.getCode(), event);
             }
         }
         return List.copyOf(events.values());
+    }
+
+    /** Стандартные события платформы по порядку кодов. */
+    public static List<Event> standardEvents() {
+        return new TreeMap<>(LogMigrationService.EVENT_NAME_MAP).entrySet().stream()
+                .map(entry -> event(null, entry.getKey(), entry.getValue())).toList();
     }
 
     private static Event event(Integer id, String code, String name) {

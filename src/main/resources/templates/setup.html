@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title th:text="#{setup.title}">Базы</title>
+    <link rel="icon" type="image/png" th:href="@{/favicon.png}">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { font-size: 14px; }
+        .page { max-width: 1000px; }
+        .form-block { max-width: 640px; }
+        .path { word-break: break-all; }
+    </style>
+</head>
+<body>
+<div class="container-fluid page py-3">
+    <div class="d-flex align-items-center border-bottom pb-2 mb-3">
+        <img th:src="@{/logo.png}" alt="Logo" height="40" class="me-3">
+        <h1 class="fs-4 mb-0" th:text="#{setup.title}">Базы</h1>
+        <a class="btn btn-sm btn-outline-secondary ms-auto me-2" th:if="${!bases.isEmpty()}" th:href="@{/logs}" th:text="#{tab.log}">Журнал</a>
+        <form th:action="@{/logout}" method="post" th:classappend="${bases.isEmpty()} ? 'ms-auto' : ''">
+            <button type="submit" class="btn btn-sm btn-outline-secondary" th:text="#{page.logout}">Выйти</button>
+        </form>
+    </div>
+
+    <div class="alert alert-danger" role="alert" th:if="${error != null}" th:text="${error}"></div>
+    <div class="alert alert-danger" th:if="${damaged and !fromSettings}" th:text="#{setup.error.config-damaged(${configDir})}"></div>
+    <div class="alert alert-info" th:if="${fromSettings}" th:text="#{setup.from-settings}"></div>
+
+    <section class="mb-4" th:if="${!bases.isEmpty()}">
+        <h2 class="fs-5" th:text="#{setup.added}">Подключенные базы</h2>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead><tr>
+                    <th th:text="#{setup.name}">Название</th><th th:text="#{setup.id}">Идентификатор</th>
+                    <th th:text="#{setup.journal}">Журнал</th><th th:text="#{setup.status}">Состояние</th><th></th>
+                </tr></thead>
+                <tbody>
+                <tr th:each="base : ${bases}">
+                    <td><a th:href="@{/logs(base=${base.id})}" th:text="${base.name}"></a></td>
+                    <td th:text="${base.id}"></td>
+                    <td class="path" th:text="${base.journal}"></td>
+                    <td th:text="${#messages.msg('setup.status.' + base.status)}"></td>
+                    <td class="text-end">
+                        <form th:if="${!fromSettings}" th:action="@{/setup/bases/detach}" method="post"
+                              th:data-question="#{setup.detach.question(${base.name})}" onsubmit="return confirm(this.dataset.question)">
+                            <input type="hidden" name="id" th:value="${base.id}">
+                            <button class="btn btn-sm btn-outline-danger" th:text="#{setup.detach}">Отключить</button>
+                        </form>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="mb-4" th:if="${!fromSettings and !damaged and connection == null}">
+        <h2 class="fs-5" th:text="#{setup.connect.title}">Подключение к MS SQL</h2>
+        <p class="form-block" th:text="#{setup.connect.help}"></p>
+        <div class="alert alert-warning form-block" th:if="${!passwordSafe}" th:text="#{setup.error.password-over-http}"></div>
+        <form class="form-block" th:action="@{/setup/connection}" method="post" autocomplete="off">
+            <fieldset th:disabled="${!passwordSafe}">
+                <div class="form-check">
+                    <input class="form-check-input" type="radio" name="mode" value="admin" id="modeAdmin" th:checked="${connectionForm.mode != 'ready'}">
+                    <label class="form-check-label" for="modeAdmin" th:text="#{setup.connect.admin}"></label>
+                </div>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="radio" name="mode" value="ready" id="modeReady" th:checked="${connectionForm.mode == 'ready'}">
+                    <label class="form-check-label" for="modeReady" th:text="#{setup.connect.ready}"></label>
+                </div>
+                <div class="row g-3">
+                    <div class="col-sm-8">
+                        <label class="form-label" for="server" th:text="#{setup.server}"></label>
+                        <input class="form-control" id="server" name="server" required th:value="${connectionForm.server}">
+                        <div class="form-text" th:text="#{setup.server.help}"></div>
+                    </div>
+                    <div class="col-sm-4">
+                        <label class="form-label" for="port" th:text="#{setup.port}"></label>
+                        <input class="form-control" id="port" name="port" inputmode="numeric" placeholder="1433" th:value="${connectionForm.port}">
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label" for="login" th:text="#{setup.login}"></label>
+                        <input class="form-control" id="login" name="login" required th:value="${connectionForm.login}">
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label" for="password" th:text="#{setup.password}"></label>
+                        <input class="form-control" id="password" name="password" type="password" required autocomplete="off">
+                    </div>
+                    <div class="col-12" id="newLoginBlock">
+                        <label class="form-label" for="newLogin" th:text="#{setup.new-login}"></label>
+                        <input class="form-control" id="newLogin" name="newLogin" th:value="${connectionForm.newLogin}">
+                        <div class="form-text" th:text="#{setup.new-login.help}"></div>
+                    </div>
+                </div>
+                <button class="btn btn-primary mt-3" th:text="#{setup.connect}"></button>
+            </fieldset>
+        </form>
+    </section>
+
+    <section class="mb-4 alert alert-warning" th:if="${connection != null and pending != null}">
+        <h2 class="fs-5" th:text="#{setup.pending(${pending.name})}"></h2>
+        <p th:text="#{setup.pending.help}"></p>
+        <div class="d-flex gap-2">
+            <form th:action="@{/setup/pending/continue}" method="post"><button class="btn btn-primary" th:text="#{setup.pending.continue}"></button></form>
+            <form th:action="@{/setup/pending/cancel}" method="post"><button class="btn btn-outline-secondary" th:text="#{setup.pending.cancel}"></button></form>
+        </div>
+    </section>
+
+    <th:block th:if="${connection != null and pending == null}">
+        <section class="mb-4" th:if="${!found.isEmpty() or foundError != null}">
+            <h2 class="fs-5" th:text="#{setup.found}">Базы сервера 1С</h2>
+            <div class="alert alert-warning" th:if="${foundError != null}" th:text="${#messages.msg('setup.error.' + foundError)}"></div>
+            <div class="table-responsive" th:if="${!found.isEmpty()}">
+                <table class="table table-sm align-middle">
+                    <thead><tr>
+                        <th th:text="#{setup.name}"></th><th th:text="#{setup.format}"></th><th th:text="#{setup.size}"></th>
+                        <th th:text="#{setup.last-write}"></th><th></th>
+                    </tr></thead>
+                    <tbody>
+                    <tr th:each="base : ${found}">
+                        <td th:text="${base.name}"></td>
+                        <td colspan="3" class="text-muted" th:if="${base.info == null}" th:text="${#messages.msg('setup.error.' + base.journalError)}"></td>
+                        <th:block th:if="${base.info != null}">
+                            <td th:text="${base.info.text ? 'lgf/lgp' : 'lgd (SQLite)'}"></td>
+                            <td class="text-nowrap" th:text="${base.info.sizeText()}"></td>
+                            <td class="text-nowrap" th:text="${#temporals.format(base.info.lastWrite, 'dd.MM.yyyy HH:mm')}"></td>
+                        </th:block>
+                        <td class="text-end">
+                            <span class="text-success" th:if="${base.added}" th:text="#{setup.is-added}"></span>
+                            <a class="btn btn-sm btn-outline-primary" th:if="${!base.added and base.info != null}"
+                               th:href="@{/setup(name=${base.name},journal=${base.journal})} + '#add'" th:text="#{setup.choose}"></a>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="mb-4" id="add">
+            <h2 class="fs-5" th:text="#{setup.add.title}">Добавить базу</h2>
+            <form class="form-block" th:action="@{/setup/bases}" method="post">
+                <div class="alert alert-warning" th:if="${existing != null}">
+                    <p class="mb-1" th:text="${#messages.msg('setup.existing.' + existing.content, form.database)}"></p>
+                    <p class="mb-1 path" th:if="${existing.journal != null}" th:text="#{setup.existing.journal(${existing.journal})}"></p>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="confirmed" id="confirmed" th:value="${form.database}">
+                        <label class="form-check-label" for="confirmed" th:text="#{setup.existing.confirm(${form.database})}"></label>
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-12">
+                        <label class="form-label" for="name" th:text="#{setup.name}"></label>
+                        <input class="form-control" id="name" name="name" required maxlength="100" th:value="${form.name}">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="journal" th:text="#{setup.journal}"></label>
+                        <input class="form-control" id="journal" name="journal" required th:value="${form.journal}">
+                        <div class="form-text" th:text="#{setup.journal.help}"></div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label" for="id" th:text="#{setup.id}"></label>
+                        <input class="form-control" id="id" name="id" maxlength="50" pattern="[A-Za-z0-9_\-]+" th:value="${form.id}">
+                        <div class="form-text" th:text="#{setup.id.help}"></div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label" for="database" th:text="#{setup.database}"></label>
+                        <input class="form-control" id="database" name="database" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_\-]*" th:value="${form.database}">
+                        <div class="form-text" th:text="#{setup.database.help}"></div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label" for="startDate" th:text="#{setup.start-date}"></label>
+                        <input class="form-control" id="startDate" name="startDate" type="date" th:value="${form.startDate}">
+                        <div class="form-text" th:text="#{setup.start-date.help}"></div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label" for="keepDays" th:text="#{setup.keep-days}"></label>
+                        <input class="form-control" id="keepDays" name="keepDays" type="number" min="1" max="36500" th:value="${form.keepDays}">
+                        <div class="form-text" th:text="#{setup.keep-days.help}"></div>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-label" th:text="#{setup.skip}"></div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="skipped" value="transactions" id="skipTransactions"
+                                   th:checked="${form.skipped.contains('transactions')}">
+                            <label class="form-check-label" for="skipTransactions" th:text="#{options.skip.transactions}"></label>
+                        </div>
+                        <details class="mt-1">
+                            <summary th:text="#{setup.skip.other}"></summary>
+                            <div class="form-check" th:each="event, i : ${events}">
+                                <input class="form-check-input" type="checkbox" name="skipped" th:value="${event.code}" th:id="|event${i.index}|"
+                                       th:checked="${form.skipped.contains(event.code)}">
+                                <label class="form-check-label" th:for="|event${i.index}|" th:text="${event.name}"></label>
+                            </div>
+                        </details>
+                        <div class="form-text" th:text="#{setup.skip.help}"></div>
+                    </div>
+                </div>
+                <button class="btn btn-primary mt-3" th:text="#{setup.add}"></button>
+            </form>
+        </section>
+
+        <section class="mb-4" th:if="${!detached.isEmpty()}">
+            <h2 class="fs-5" th:text="#{setup.detached}">Отключенные базы</h2>
+            <p th:text="#{setup.detached.help}"></p>
+            <table class="table table-sm align-middle">
+                <tbody>
+                <tr th:each="base : ${detached}">
+                    <td th:text="${base.name}"></td>
+                    <td th:text="${base.database}"></td>
+                    <td class="path" th:text="${base.journal}"></td>
+                    <td class="text-end">
+                        <form th:action="@{/setup/bases/reattach}" method="post">
+                            <input type="hidden" name="id" th:value="${base.id}">
+                            <button class="btn btn-sm btn-outline-primary" th:text="#{setup.reattach}"></button>
+                        </form>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </section>
+    </th:block>
+
+    <section class="mb-4" th:if="${connection != null}">
+        <h2 class="fs-5">MS SQL</h2>
+        <p class="mb-1" th:text="|${connection.server}${connection.port == null ? '' : ':' + connection.port}, ${connection.login}|"></p>
+        <div class="alert alert-warning form-block" th:if="${connection.oldTls}" th:text="#{setup.old-tls}"></div>
+        <form th:if="${bases.isEmpty() and pending == null}" th:action="@{/setup/connection/forget}" method="post"
+              th:data-question="#{setup.forget.question(${connection.login})}" onsubmit="return confirm(this.dataset.question)">
+            <button class="btn btn-sm btn-outline-secondary" th:text="#{setup.forget}"></button>
+        </form>
+    </section>
+    <div class="text-muted small" th:text="|baf-log-to-mssql ${@buildInfo.text()}|"></div>
+</div>
+<script>
+    // Имя нового логина нужно только для первого варианта
+    const ready = document.getElementById('modeReady');
+    if (ready) {
+        const update = () => document.getElementById('newLoginBlock').hidden = ready.checked;
+        document.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', update));
+        update();
+    }
+</script>
+</body>
+</html>

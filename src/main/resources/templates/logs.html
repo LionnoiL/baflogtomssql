@@ -262,7 +262,9 @@
                         th:selected="${base.id == currentBase.id}">База</option>
             </select>
         </div>
-        <form th:action="@{/logout}" method="post" th:classappend="${bases.size() > 1} ? '' : 'ms-auto'">
+        <a class="btn btn-sm btn-outline-secondary me-2" th:href="@{/setup}" th:text="#{setup.title}"
+           th:classappend="${bases.size() > 1} ? '' : 'ms-auto'">Базы</a>
+        <form th:action="@{/logout}" method="post">
             <button type="submit" class="btn btn-sm btn-outline-secondary" th:text="#{page.logout}">Выйти</button>
         </form>
     </div>

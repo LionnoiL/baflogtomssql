@@ -1,11 +1,13 @@
 package ua.haponov.bases;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -13,18 +15,41 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-/** Проверенный список баз. При ошибке в настройках сервис не запускается. */
+/**
+ * Проверенный список баз. Базы заданы либо в файле настроек (app.bases или SQLITE_PATH), тогда список неизменен
+ * и при ошибке сервис не запускается, либо на странице сервиса (см. SetupStore), тогда он меняется на ходу и может быть пуст.
+ */
+@Slf4j
 @Component
 public class InfoBases {
 
-    private final List<InfoBase> all;
+    private final SetupStore store;
+    private final boolean fromSettings;
+    private final String username;
+    private final String password;
+    private volatile List<InfoBase> all;
 
     public InfoBases(BasesProperties properties,
                      @Value("${app.sqlite.path:}") String sqlitePath,
                      @Value("${app.mssql.url}") String mssqlUrl,
-                     @Value("${app.journal.start-date:}") String startDate) {
-        if (properties.bases() == null || properties.bases().isEmpty()) {
-            check(!isBlank(sqlitePath), "set SQLITE_PATH or list the bases in app.bases");
+                     @Value("${app.journal.start-date:}") String startDate,
+                     @Value("${app.mssql.username:}") String username,
+                     @Value("${app.mssql.password:}") String password,
+                     SetupStore store) {
+        this.store = store;
+        this.username = username;
+        this.password = password;
+        boolean noList = properties.bases() == null || properties.bases().isEmpty();
+        fromSettings = !noList || !isBlank(sqlitePath);
+        if (!fromSettings) {
+            all = store.state().bases().stream().map(base -> toInfoBase(store.state(), base)).toList();
+            if (all.isEmpty()) {
+                log.info("No bases are configured yet. Add them on the /setup page.");
+            }
+            return;
+        }
+        check(!isBlank(username) && !isBlank(password), "set MSSQL_USER and MSSQL_PASS");
+        if (noList) {
             all = List.of(new InfoBase("main", "main", sqlitePath, mssqlUrl, date(startDate)));
             return;
         }
@@ -49,6 +74,36 @@ public class InfoBases {
                 .map(base -> new InfoBase(base.id(), isBlank(base.name()) ? base.id() : base.name(),
                         base.sqlitePath(), withDatabase(mssqlUrl, base.mssqlDb().trim()), date(base.startDate())))
                 .toList();
+    }
+
+    /** Базы заданы в файле настроек, на странице их менять нельзя. */
+    public boolean isFromSettings() {
+        return fromSettings;
+    }
+
+    public String username() {
+        return fromSettings ? username : store.state().connection().login();
+    }
+
+    public String password() {
+        return fromSettings ? password : store.state().connection().password();
+    }
+
+    static InfoBase toInfoBase(SetupStore.State state, SetupStore.Base base) {
+        return new InfoBase(base.id(), base.name(), base.journal(), state.connection().url(base.database()), date(base.startDate()));
+    }
+
+    /** Вызывается, когда база уже подготовлена и записана в SetupStore. */
+    public synchronized InfoBase add(SetupStore.Base base) {
+        InfoBase added = toInfoBase(store.state(), base);
+        List<InfoBase> next = new ArrayList<>(all);
+        next.add(added);
+        all = List.copyOf(next);
+        return added;
+    }
+
+    public synchronized void remove(String id) {
+        all = all.stream().filter(base -> !base.id().equals(id)).toList();
     }
 
     public List<InfoBase> all() {

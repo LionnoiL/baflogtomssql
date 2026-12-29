@@ -11,13 +11,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InfoBasesTest {
 
+    private static final SetupStore STORE = new SetupStore("target/no-such-config");
     private static final String URL = "jdbc:sqlserver://host:1433;databaseName=Logs1C;encrypt=false;";
 
     @Test
     void singleBaseIsConfiguredAsBefore() {
-        InfoBases bases = new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "");
+        InfoBases bases = new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "", "u", "p", STORE);
         assertThat(bases.all()).containsExactly(new InfoBase("main", "main", "/j/1Cv8.lgd", URL));
-        assertThatThrownBy(() -> new InfoBases(new BasesProperties(null), "", URL, "")).hasMessageContaining("SQLITE_PATH");
+        assertThatThrownBy(() -> new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "", "", "", STORE))
+                .hasMessageContaining("MSSQL_USER");
+    }
+
+    @Test
+    void withoutSettingsTheListIsEmpty() {
+        InfoBases bases = new InfoBases(new BasesProperties(null), "", URL, "", "", "", STORE);
+        assertThat(bases.all()).isEmpty();
+        assertThat(bases.isFromSettings()).isFalse();
     }
 
     @Test
@@ -55,6 +64,6 @@ class InfoBasesTest {
     }
 
     private static InfoBases create(Base... bases) {
-        return new InfoBases(new BasesProperties(List.of(bases)), "", URL, "");
+        return new InfoBases(new BasesProperties(List.of(bases)), "", URL, "", "u", "p", STORE);
     }
 }

@@ -2,8 +2,10 @@ package ua.haponov.services;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.BaseRemoved;
 import ua.haponov.bases.JournalPath;
 
 import javax.sql.DataSource;
@@ -161,6 +163,11 @@ public class LogMigrationService {
         this.settingsService = settingsService;
         this.dictionaryService = dictionaryService;
         this.journalChangeService = journalChangeService;
+    }
+
+    @EventListener
+    void forget(BaseRemoved base) {
+        textJournals.keySet().removeIf(key -> key.startsWith(base.id() + "|"));
     }
 
     /** Переносит журнал в базу MS SQL, выбранную в BaseContext. */

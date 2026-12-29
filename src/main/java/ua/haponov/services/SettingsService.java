@@ -37,6 +37,11 @@ public class SettingsService {
         ).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
+    /** Проверка без записи. @throws InvalidSettingException как у setSetting */
+    public static String check(String key, String value) {
+        return SettingsValidator.normalize(key, value);
+    }
+
     /**
      * @throws InvalidSettingException если ключ неизвестен или значение недопустимо
      */

@@ -11,6 +11,7 @@
     <a class="list-group-item list-group-item-action" th:each="base : ${bases}"
        th:href="@{/logs(base=${base.id})}" th:text="${base.name}">База</a>
 </div>
+<a class="d-inline-block mt-3" th:href="@{/setup}" th:text="#{setup.title}">Базы</a>
 <div class="text-muted small mt-3" th:text="|baf-log-to-mssql ${@buildInfo.text()}|"></div>
 </body>
 </html>

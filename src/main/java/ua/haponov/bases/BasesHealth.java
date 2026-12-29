@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.actuate.health.Status;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import ua.haponov.services.JournalChangeService;
 
@@ -22,9 +23,12 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequiredArgsConstructor
 public class BasesHealth implements HealthIndicator {
 
+    /** Сервис установлен, но баз еще нет: их добавляют на странице /setup. */
+    static final Status SETUP = new Status("SETUP");
     static final Status DEGRADED = new Status("DEGRADED");
 
     private final InfoBases bases;
+    private final SetupStore store;
     private final DataSource dataSource;
     private final JournalChangeService journalChangeService;
     private final Map<String, Status> database = new ConcurrentHashMap<>();
@@ -42,6 +46,9 @@ public class BasesHealth implements HealthIndicator {
 
     @Override
     public Health health() {
+        if (bases.all().isEmpty()) {
+            return Health.status(store.isDamaged() ? Status.DOWN : SETUP).build();
+        }
         Health.Builder health = Health.unknown();
         List<Status> statuses = new ArrayList<>();
         for (InfoBase base : bases.all()) {
@@ -50,6 +57,11 @@ public class BasesHealth implements HealthIndicator {
             health.withDetail(base.id(), status.getCode());
         }
         return health.status(overall(statuses)).build();
+    }
+
+    @EventListener
+    void forget(BaseRemoved base) {
+        database.remove(base.id());
     }
 
     /** Последний известный результат, без обращения к базе. */

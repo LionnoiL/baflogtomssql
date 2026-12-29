@@ -2,6 +2,7 @@ package ua.haponov.bases;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.support.EncodedResource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
@@ -58,6 +59,12 @@ public class SchemaInitializer {
             failures.remove(base.id());
             log.info("Database schema is up to date.");
         }
+    }
+
+    @EventListener
+    void forget(BaseRemoved base) {
+        ready.remove(base.id());
+        failures.remove(base.id());
     }
 
     /** Сразу после неудачи новые обращения отклоняются, а не ждут таймаута подключения по очереди. */

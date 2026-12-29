@@ -1,59 +1,86 @@
 package ua.haponov.config;
 
 import com.zaxxer.hikari.HikariDataSource;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
+import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.jdbc.datasource.AbstractDataSource;
 import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.BaseRemoved;
 import ua.haponov.bases.BasesProperties;
 import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.InfoBases;
 
-import javax.sql.DataSource;
-import java.util.LinkedHashMap;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Configuration
 @EnableConfigurationProperties(BasesProperties.class)
 public class DataSourceConfig {
 
-    /** Направляет запросы в базу MS SQL, выбранную в BaseContext. Базы по умолчанию нет намеренно. */
     @Bean
-    public DataSource dataSource(InfoBases bases,
-                                 @Value("${app.mssql.username}") String username,
-                                 @Value("${app.mssql.password}") String password) {
-        Map<Object, Object> targets = new LinkedHashMap<>();
-        for (InfoBase base : bases.all()) {
-            HikariDataSource target = new HikariDataSource();
-            target.setPoolName(base.id());
-            target.setDriverClassName("com.microsoft.sqlserver.jdbc.SQLServerDriver");
-            target.setJdbcUrl(base.mssqlUrl());
-            target.setUsername(username);
-            target.setPassword(password);
-            target.setMinimumIdle(1);
-            target.setConnectionTimeout(5_000);
-            target.setInitializationFailTimeout(-1); // недоступная база не мешает запуску
-            targets.put(base.id(), target);
-        }
-        return new BaseRoutingDataSource(targets);
+    public BaseRoutingDataSource dataSource(InfoBases bases) {
+        return new BaseRoutingDataSource(bases);
     }
 
-    private static class BaseRoutingDataSource extends AbstractRoutingDataSource implements AutoCloseable {
+    /**
+     * Направляет запросы в базу MS SQL, выбранную в BaseContext. Базы по умолчанию нет намеренно.
+     * Пул создается при первом обращении: базы добавляют и отключают на ходу.
+     */
+    public static class BaseRoutingDataSource extends AbstractDataSource implements AutoCloseable {
 
-        BaseRoutingDataSource(Map<Object, Object> targets) {
-            setTargetDataSources(targets);
+        private final InfoBases bases;
+        private final Map<String, HikariDataSource> pools = new ConcurrentHashMap<>();
+
+        BaseRoutingDataSource(InfoBases bases) {
+            this.bases = bases;
         }
 
         @Override
-        protected Object determineCurrentLookupKey() {
-            return BaseContext.currentId();
+        public Connection getConnection() throws SQLException {
+            String id = BaseContext.currentId();
+            if (id == null) {
+                throw new IllegalStateException("No base is selected for the current thread");
+            }
+            HikariDataSource pool = pools.get(id);
+            return (pool != null ? pool : pools.computeIfAbsent(id, this::create)).getConnection();
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) {
+            throw new UnsupportedOperationException();
+        }
+
+        private HikariDataSource create(String id) {
+            InfoBase base = bases.find(id).orElseThrow(() -> new CannotGetJdbcConnectionException("Base is disconnected"));
+            HikariDataSource target = new HikariDataSource();
+            target.setPoolName(id);
+            target.setDriverClassName("com.microsoft.sqlserver.jdbc.SQLServerDriver");
+            target.setJdbcUrl(base.mssqlUrl());
+            target.setUsername(bases.username());
+            target.setPassword(bases.password());
+            target.setMinimumIdle(1);
+            target.setConnectionTimeout(5_000);
+            target.setInitializationFailTimeout(-1); // недоступная база не мешает запуску
+            return target;
+        }
+
+        /** К этому времени базы уже нет в списке, и новый пул не появится. */
+        @EventListener
+        public void remove(BaseRemoved base) {
+            HikariDataSource pool = pools.remove(base.id());
+            if (pool != null) {
+                pool.close();
+            }
         }
 
         @Override
         public void close() {
-            getResolvedDataSources().values().forEach(target -> ((HikariDataSource) target).close());
+            pools.values().forEach(HikariDataSource::close);
         }
     }
 }

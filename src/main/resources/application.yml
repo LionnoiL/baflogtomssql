@@ -5,6 +5,10 @@ app:
     password: ${APP_PASSWORD}
   api:
     query-timeout-seconds: ${API_QUERY_TIMEOUT_SECONDS:30} # предел каждого запроса к MS SQL для /api/logs
+  config:
+    dir: config # папка для bases.json: подключение и базы, добавленные на странице сервиса
+  onec:
+    srvinfo: "" # папка srvinfo сервера 1С: страница покажет список его баз
   mcp:
     token: ${MCP_TOKEN:} # пустой - MCP-сервер выключен
   sqlite:
@@ -13,8 +17,8 @@ app:
     start-date: ${JOURNAL_START_DATE:} # для одной базы: с какой даты грузить текстовый журнал в первый раз
   mssql:
     url: "jdbc:sqlserver://${MSSQL_HOST:10.10.10.10}:${MSSQL_PORT:1433};databaseName=${MSSQL_DB:Logs1C};encrypt=false;trustServerCertificate=true;sslProtocol=TLSv1;"
-    username: ${MSSQL_USER}
-    password: ${MSSQL_PASS}
+    username: ${MSSQL_USER:} # нужны, если базы заданы здесь или в SQLITE_PATH
+    password: ${MSSQL_PASS:}
   migration:
     batch-size: ${BATCH_SIZE:1000}
     interval-ms: ${INTERVAL_MS:60000}
@@ -35,7 +39,7 @@ management:
       roles: ADMIN
       status:
         # UNKNOWN раньше UP: иначе ping и diskSpace скрывают, что базы еще не проверены
-        order: DOWN, OUT_OF_SERVICE, DEGRADED, UNKNOWN, UP
+        order: DOWN, OUT_OF_SERVICE, DEGRADED, SETUP, UNKNOWN, UP
   health:
     db:
       enabled: false # подключается при каждом запросе; вместо него BasesHealth

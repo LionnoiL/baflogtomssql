@@ -47,7 +47,7 @@ public record JournalPath(Path file, boolean text) {
     }
 
     /** Одинаков для папки журнала и для файлов в ней: один журнал нельзя переносить дважды. */
-    static Path identity(String path) {
+    public static Path identity(String path) {
         Path normalized = Path.of(path).toAbsolutePath().normalize();
         String name = String.valueOf(normalized.getFileName());
         return name.equalsIgnoreCase(SQLITE) || name.equalsIgnoreCase(TEXT) ? normalized.getParent() : normalized;
