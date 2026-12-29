@@ -30,11 +30,13 @@ class LogMigrationServiceTest extends MssqlTestBase {
     private Path file;
     private JdbcTemplate journal;
     private Runnable migration;
+    private JournalChangeService journalChanges;
 
     @BeforeEach
     void setUp() {
         file = dir.resolve("1Cv8.lgd");
         createJournal();
+        journalChanges = new JournalChangeService(jdbc);
         migration = service(file);
     }
 
@@ -205,6 +207,95 @@ class LogMigrationServiceTest extends MssqlTestBase {
         assertThat(checkpoint()).isEqualTo(6);
     }
 
+    // --- смена пути к журналу
+
+    @Test
+    void movedJournalContinuesWithoutConfirmation() throws Exception {
+        events(1, 4, 0);
+        migration.run();
+        jdbc.update("DELETE FROM EventLogSync WHERE row_id = 4"); // копию последней строки могла удалить очистка
+        moveJournal("moved.lgd");
+        event(5, 5);
+
+        service(file).run();
+
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L, 5L);
+        assertThat(journalChanges.current()).isNull();
+        assertThat(sourcePath()).isEqualTo(file.toString());
+        assertThat(offset()).isZero();
+    }
+
+    @Test
+    void anotherJournalIsNeitherTransferredNorClearedUntilConfirmed() throws Exception {
+        setting("cleanup_sqlite_enabled", "true");
+        events(1, 4, 0);
+        migration.run();
+        Path own = file;
+        file = dir.resolve("other.lgd"); // журнал другой базы, номера те же
+        createJournal();
+        events(1, 9, 1000);
+        jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 4)");
+
+        service(file).run();
+        service(file).run();
+
+        assertThat(rowIds()).hasSize(4);
+        assertThat(journalIds()).hasSize(9);
+        assertThat(sourcePath()).isEqualTo(own.toString());
+        assertThat(journalChanges.current()).isEqualTo(new JournalChange(own.toString(), file.toString()));
+
+        // путь вернули - все работает без подтверждения
+        migration.run();
+        assertThat(journalChanges.current()).isNull();
+
+        service(file).run();
+        assertThat(journalChanges.confirm("/some/other/path")).isFalse();
+        service(file).run();
+        assertThat(rowIds()).hasSize(4);
+
+        assertThat(journalChanges.confirm(file.toString())).isTrue();
+        service(file).run();
+        assertThat(rowIds()).hasSize(13).doesNotHaveDuplicates();
+        assertThat(journalIds()).isEmpty();
+    }
+
+    @Test
+    void movedJournalWithoutCheckpointRowNeedsConfirmation() throws Exception {
+        events(1, 4, 0);
+        migration.run();
+        journal.update("DELETE FROM EventLog");
+        moveJournal("moved.lgd");
+        journal.update("INSERT INTO EventLog (date, severity) VALUES (?, 1)", BASE + 100_000);
+
+        service(file).run();
+        assertThat(rowIds()).hasSize(4);
+
+        journalChanges.confirm(file.toString());
+        service(file).run();
+        assertThat(rowIds()).containsExactly(1L, 2L, 3L, 4L, 5L);
+    }
+
+    @Test
+    void previousVersionRemembersCurrentPath() {
+        events(1, 4, 0);
+        migration.run();
+        jdbc.update("UPDATE SyncState SET source_path = NULL");
+        event(5, 5);
+        migration.run();
+        assertThat(rowIds()).hasSize(5);
+        assertThat(sourcePath()).isEqualTo(file.toString());
+    }
+
+    @Test
+    void pathMayChangeBeforeAnythingIsTransferred() {
+        migration.run();
+        file = dir.resolve("other.lgd");
+        createJournal();
+        events(1, 2, 0);
+        service(file).run();
+        assertThat(rowIds()).hasSize(2);
+    }
+
     // --- пункт 5: файл журнала
 
     @Test
@@ -348,10 +439,21 @@ class LogMigrationServiceTest extends MssqlTestBase {
 
     // --- вспомогательное
 
-    private static Runnable service(Path path) {
+    private Runnable service(Path path) {
         LogMigrationService service = new LogMigrationService(BATCH, jdbc.getDataSource(),
-                new SettingsService(jdbc), new DictionaryService(jdbc));
+                new SettingsService(jdbc), new DictionaryService(jdbc), journalChanges);
         return () -> service.runMigration(path.toString());
+    }
+
+    private void moveJournal(String name) throws Exception {
+        Path target = dir.resolve(name);
+        Files.move(file, target);
+        file = target;
+        journal = new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:" + file + "?synchronous=OFF"));
+    }
+
+    private static String sourcePath() {
+        return jdbc.queryForObject("SELECT source_path FROM SyncState", String.class);
     }
 
     private void recreateJournal() {

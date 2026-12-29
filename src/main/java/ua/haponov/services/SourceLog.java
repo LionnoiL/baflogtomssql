@@ -60,6 +60,12 @@ final class SourceLog implements AutoCloseable {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    /** Строка с указанным номером или null. */
+    Row rowAt(long rowId) throws SQLException {
+        List<Row> rows = readRows("WHERE rowID = ?", rowId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     private List<Row> readRows(String tail, long... params) throws SQLException {
         List<Row> rows = new ArrayList<>();
         try (PreparedStatement stmt = conn.prepareStatement(SELECT_ROWS + tail)) {

@@ -2,6 +2,8 @@ package ua.haponov.services;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -21,14 +23,27 @@ import java.util.List;
  * @param lastRowTicks    дата строки lastSourceRowId
  * @param maxTicks        наибольшая дата среди строк с rowID до lastSourceRowId включительно
  * @param generation      сколько раз нумерация начиналась заново
+ * @param sourcePath      путь к журналу; null - база от прежней версии
  */
 @Slf4j
-record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long maxTicks, int generation) {
+record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long maxTicks, int generation,
+                 String sourcePath) {
 
-    /** Читает точку продолжения; создает ее для существующей базы и сдвигает при сбросе нумерации. */
-    static SyncState resolve(SourceLog source, Connection conn) throws SQLException {
+    /**
+     * Читает точку продолжения; создает ее для существующей базы и сдвигает при сбросе нумерации.
+     *
+     * @throws JournalChangedException если путь к журналу другой и не видно, что журнал прежний
+     */
+    static SyncState resolve(SourceLog source, String path, Connection conn) throws SQLException {
+        String currentPath = Path.of(path).toAbsolutePath().normalize().toString();
         SyncState stored = load(conn);
-        SyncState state = stored != null ? stored : initial(source, conn);
+        SyncState state = (stored != null ? stored : initial(source, conn)).withPath(currentPath);
+        if (stored != null && stored.sourcePath != null && !samePath(stored.sourcePath, currentPath)) {
+            if (!stored.isSameJournal(source, conn)) {
+                throw new JournalChangedException(new JournalChange(stored.sourcePath, currentPath));
+            }
+            log.info("Journal file has been moved from '{}' to '{}', continuing.", stored.sourcePath, currentPath);
+        }
 
         String reason = state.lastSourceRowId == 0 ? null
                 : stored != null ? state.resetReason(source) : initialResetReason(state, source, conn);
@@ -49,7 +64,37 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
         for (SourceLog.Row row : rows) {
             max = Math.max(max, row.date());
         }
-        return new SyncState(last.rowId(), rowIdOffset, last.date(), max, generation);
+        return new SyncState(last.rowId(), rowIdOffset, last.date(), max, generation, sourcePath);
+    }
+
+    private SyncState withPath(String path) {
+        return new SyncState(lastSourceRowId, rowIdOffset, lastRowTicks, maxTicks, generation, path);
+    }
+
+    /** Path.equals сравнивает по правилам системы: в Windows без учета регистра. */
+    private static boolean samePath(String a, String b) {
+        try {
+            return Path.of(a).equals(Path.of(b));
+        } catch (InvalidPathException e) {
+            return false; // путь сохранен на другой системе
+        }
+    }
+
+    /**
+     * Последняя перенесенная строка есть в журнале и та же самая. Если ее копию в MS SQL уже удалила очистка,
+     * достаточно даты: она хранится точно, вместе с порядковым номером события внутри секунды.
+     */
+    private boolean isSameJournal(SourceLog source, Connection conn) throws SQLException {
+        if (lastSourceRowId == 0) {
+            return maxTargetRowId(conn) == 0; // еще ничего не перенесено, перемешивать нечего
+        }
+        SourceLog.Row row = source.rowAt(lastSourceRowId);
+        if (row == null || lastRowTicks == null || row.date() != lastRowTicks) {
+            return false;
+        }
+        TargetRow target = targetRow(conn, lastSourceRowId + rowIdOffset);
+        return target == null
+                || target.session() == row.session() && target.transactionId() == row.transactionId();
     }
 
     void save(Connection conn) throws SQLException {
@@ -57,18 +102,20 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
                 MERGE INTO SyncState AS target
                 USING (SELECT 1 AS id) AS source ON target.id = source.id
                 WHEN MATCHED THEN
-                    UPDATE SET last_source_row_id = ?, row_id_offset = ?, last_row_ticks = ?, max_ticks = ?, generation = ?
+                    UPDATE SET last_source_row_id = ?, row_id_offset = ?, last_row_ticks = ?, max_ticks = ?,
+                               generation = ?, source_path = ?
                 WHEN NOT MATCHED THEN
-                    INSERT (id, last_source_row_id, row_id_offset, last_row_ticks, max_ticks, generation)
-                    VALUES (1, ?, ?, ?, ?, ?);
+                    INSERT (id, last_source_row_id, row_id_offset, last_row_ticks, max_ticks, generation, source_path)
+                    VALUES (1, ?, ?, ?, ?, ?, ?);
                 """;
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
-            for (int start = 1; start <= 6; start += 5) {
+            for (int start = 1; start <= 7; start += 6) {
                 stmt.setLong(start, lastSourceRowId);
                 stmt.setLong(start + 1, rowIdOffset);
                 stmt.setObject(start + 2, lastRowTicks, Types.BIGINT);
                 stmt.setObject(start + 3, maxTicks, Types.BIGINT);
                 stmt.setInt(start + 4, generation);
+                stmt.setString(start + 5, sourcePath);
             }
             stmt.executeUpdate();
         }
@@ -77,10 +124,10 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
     private static SyncState load(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT last_source_row_id, row_id_offset, last_row_ticks, "
-                     + "max_ticks, generation FROM SyncState WHERE id = 1")) {
+                     + "max_ticks, generation, source_path FROM SyncState WHERE id = 1")) {
             return rs.next()
                     ? new SyncState(rs.getLong(1), rs.getLong(2), rs.getObject(3, Long.class),
-                    rs.getObject(4, Long.class), rs.getInt(5))
+                    rs.getObject(4, Long.class), rs.getInt(5), rs.getString(6))
                     : null;
         }
     }
@@ -88,7 +135,7 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
     /** База прежней версии (или пустая): продолжаем с MAX(row_id). */
     private static SyncState initial(SourceLog source, Connection conn) throws SQLException {
         long lastId = maxTargetRowId(conn);
-        return new SyncState(lastId, 0, source.ticksAt(lastId), source.maxTicksUpTo(lastId), 0);
+        return new SyncState(lastId, 0, source.ticksAt(lastId), source.maxTicksUpTo(lastId), 0, null);
     }
 
     private String resetReason(SourceLog source) throws SQLException {
@@ -146,7 +193,7 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
                         + "continuing after row {}; new records get row_id above {}.",
                 reason, lastSourceRowId, start, maxTarget);
         return new SyncState(start, maxTarget - start, source.ticksAt(start), source.maxTicksUpTo(start),
-                generation + 1);
+                generation + 1, sourcePath);
     }
 
     private record TargetRow(LocalDateTime date, int session, int transactionId) {

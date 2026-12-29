@@ -267,6 +267,16 @@
         </form>
     </div>
 
+    <div class="alert alert-danger mb-2" th:if="${journalChange != null}">
+        <p class="fw-bold mb-1" th:text="#{journal.changed.title}">Перенос остановлен: изменился путь к журналу</p>
+        <div><span th:text="#{journal.changed.previous}">Было:</span> <code th:text="${journalChange.previousPath}"></code></div>
+        <div><span th:text="#{journal.changed.current}">Стало:</span> <code th:text="${journalChange.currentPath}"></code></div>
+        <p class="my-1" th:text="#{journal.changed.help}">Проверьте, что журналы баз не перепутаны.</p>
+        <button type="button" class="btn btn-sm btn-danger" th:data-path="${journalChange.currentPath}"
+                th:data-question="#{journal.changed.question}" th:data-error="#{journal.changed.error}"
+                onclick="confirmJournal(this)" th:text="#{journal.changed.confirm}">Подтвердить новый журнал</button>
+    </div>
+
     <ul class="nav nav-tabs" id="myTab" role="tablist">
         <li class="nav-item" role="presentation">
             <button class="nav-link active" id="log-tab" data-bs-toggle="tab" data-bs-target="#log" type="button"
@@ -821,6 +831,26 @@
         return url + (url.includes('?') ? '&' : '?') + 'base=' + encodeURIComponent(BASE_ID);
     }
 
+    async function confirmJournal(button) {
+        if (!confirm(button.dataset.question)) return;
+        const response = await postText('/api/journal/confirm', button.dataset.path).catch(() => null);
+        if (response && response.ok) {
+            window.location.reload();
+        } else {
+            alert(button.dataset.error);
+        }
+    }
+
+    function postText(url, body) {
+        const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+        const csrfHeader = document.querySelector('meta[name="csrf-header"]').content;
+        return fetch(withBase(url), {
+            method: 'POST',
+            headers: {'Content-Type': 'text/plain', [csrfHeader]: csrfToken},
+            body: body
+        });
+    }
+
     function clearFilters() {
         const form = document.getElementById('filterForm');
         window.location.href = withBase(form.action);
@@ -1023,16 +1053,9 @@
             ...flags.filter(f => f.value === 'true')
         ];
 
-        const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
-        const csrfHeader = document.querySelector('meta[name="csrf-header"]').content;
-
         try {
             for (const s of settings) {
-                const response = await fetch(withBase(`/api/settings/${s.key}`), {
-                    method: 'POST',
-                    headers: {'Content-Type': 'text/plain', [csrfHeader]: csrfToken},
-                    body: s.value
-                });
+                const response = await postText(`/api/settings/${s.key}`, s.value);
                 if (!response.ok) {
                     const body = await response.json().catch(() => ({}));
                     throw new Error(`${s.key}: ${body.error || 'HTTP ' + response.status}`);

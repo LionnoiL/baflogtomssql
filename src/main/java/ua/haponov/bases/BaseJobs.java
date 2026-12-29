@@ -15,7 +15,7 @@ import ua.haponov.services.LogMigrationService;
 import java.time.Duration;
 
 /**
- * Перенос и очистка каждой базы - отдельные задания в своих потоках: долгая работа или сбой одной базы
+ * Перенос, очистка и проверка доступности каждой базы - отдельные задания в своих потоках: долгая работа или сбой одной базы
  * не задерживает остальные.
  */
 @Slf4j
@@ -23,10 +23,13 @@ import java.time.Duration;
 @RequiredArgsConstructor
 public class BaseJobs implements SchedulingConfigurer {
 
+    private static final Duration HEALTH_INTERVAL = Duration.ofSeconds(15);
+
     private final InfoBases bases;
     private final SchemaInitializer schema;
     private final LogMigrationService migrationService;
     private final CleanupService cleanupService;
+    private final BasesHealth health;
 
     @Value("${app.migration.interval-ms}")
     private long migrationIntervalMs;
@@ -36,7 +39,7 @@ public class BaseJobs implements SchedulingConfigurer {
     @Bean
     public ThreadPoolTaskScheduler taskScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(bases.all().size() * 2);
+        scheduler.setPoolSize(bases.all().size() * 3);
         scheduler.setThreadNamePrefix("scheduling-");
         return scheduler;
     }
@@ -49,6 +52,16 @@ public class BaseJobs implements SchedulingConfigurer {
                     Duration.ofMillis(migrationIntervalMs));
             registrar.addFixedDelayTask(() -> run(base, cleanupService::cleanup),
                     Duration.ofMillis(cleanupIntervalMs));
+            registrar.addFixedDelayTask(() -> probe(base), HEALTH_INTERVAL);
+        }
+    }
+
+    private void probe(InfoBase base) {
+        BaseContext.set(base);
+        try {
+            health.probe();
+        } finally {
+            BaseContext.clear();
         }
     }
 

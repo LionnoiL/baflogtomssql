@@ -101,8 +101,13 @@ CREATE TABLE SyncState
     row_id_offset      BIGINT NOT NULL,
     last_row_ticks     BIGINT,
     max_ticks          BIGINT,
-    generation         INT    NOT NULL
+    generation         INT    NOT NULL,
+    source_path        NVARCHAR(1000)
 )
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('SyncState') AND name = 'source_path')
+    ALTER TABLE SyncState ADD source_path NVARCHAR(1000)
 GO
 
 -- Перенесенные строки журнала, которые еще предстоит удалить из файла SQLite (номера rowID журнала)

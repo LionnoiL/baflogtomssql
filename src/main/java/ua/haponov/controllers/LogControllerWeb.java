@@ -11,6 +11,7 @@ import ua.haponov.bases.BaseContext;
 import ua.haponov.bases.InfoBases;
 import ua.haponov.dto.*;
 import ua.haponov.services.DictionaryService;
+import ua.haponov.services.JournalChangeService;
 import ua.haponov.services.LogService;
 
 import java.time.LocalDate;
@@ -28,6 +29,7 @@ public class LogControllerWeb {
     private final LogService logService;
     private final DictionaryService dictionaryService;
     private final InfoBases infoBases;
+    private final JournalChangeService journalChangeService;
 
     @GetMapping
     public String showLogsPage(
@@ -69,6 +71,7 @@ public class LogControllerWeb {
 
         model.addAttribute("bases", infoBases.all());
         model.addAttribute("currentBase", BaseContext.current());
+        model.addAttribute("journalChange", journalChangeService.current());
         model.addAttribute("severityLevels", severityLevels);
         model.addAttribute("appSources", appSources);
         model.addAttribute("computerSources", computerSources);

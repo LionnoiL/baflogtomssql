@@ -133,15 +133,18 @@ public class LogMigrationService {
     private final DataSource dataSource;
     private final SettingsService settingsService;
     private final DictionaryService dictionaryService;
+    private final JournalChangeService journalChangeService;
 
     public LogMigrationService(@Value("${app.migration.batch-size}") int batchSize,
                                DataSource dataSource,
                                SettingsService settingsService,
-                               DictionaryService dictionaryService) {
+                               DictionaryService dictionaryService,
+                               JournalChangeService journalChangeService) {
         this.batchSize = batchSize;
         this.dataSource = dataSource;
         this.settingsService = settingsService;
         this.dictionaryService = dictionaryService;
+        this.journalChangeService = journalChangeService;
     }
 
     /** Переносит журнал в базу MS SQL, выбранную в BaseContext. */
@@ -159,13 +162,17 @@ public class LogMigrationService {
                 mssqlConn.rollback();
                 throw e;
             }
+        } catch (JournalChangedException e) {
+            journalChangeService.report(e.change());
+            log.error(e.getMessage());
         } catch (Exception e) {
             log.error("Error during migration: {}", e.getMessage());
         }
     }
 
     private void migrate(String sqlitePath, SourceLog source, Connection mssqlConn) throws SQLException {
-        SyncState state = SyncState.resolve(source, mssqlConn);
+        SyncState state = SyncState.resolve(source, sqlitePath, mssqlConn);
+        journalChangeService.resolved();
         DictionarySync dictionaries = new DictionarySync(source, mssqlConn, state.generation());
         dictionaries.sync();
         mssqlConn.commit();
