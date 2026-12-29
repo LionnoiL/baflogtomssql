@@ -71,6 +71,52 @@ class LogSearchTest extends MssqlTestBase {
         assertThat(found).containsEntry("totalElements", 6).containsEntry("totalPages", (5 + size) / size);
     }
 
+    /** Каждая буква сравнивается с каждой: новое сравнение должно совпадать с обычным LIKE по сортировке базы. */
+    @Test
+    void lettersAreComparedLikeInTheDatabaseCollation() {
+        String lower = "абвгґдеєёжзиіїйклмнопрстуфхцчшщъыьэюя" + "abcdefghijklmnopqrstuvwxyz";
+        String all = lower + lower.toUpperCase() + "0123456789'-.,/\"№";
+        jdbc.execute("CREATE TABLE Letters (letter NVARCHAR(1))");
+        try {
+            jdbc.batchUpdate("INSERT INTO Letters VALUES (?)",
+                    all.chars().mapToObj(c -> new Object[]{String.valueOf((char) c)}).toList());
+            String same = " UPPER(a.letter) COLLATE Latin1_General_BIN2 LIKE UPPER(b.letter) COLLATE Latin1_General_BIN2 ";
+            assertThat(jdbc.queryForList("SELECT a.letter + b.letter FROM Letters a CROSS JOIN Letters b WHERE "
+                    + "CASE WHEN a.letter LIKE b.letter THEN 1 ELSE 0 END <> CASE WHEN" + same + "THEN 1 ELSE 0 END",
+                    String.class)).isEmpty();
+            // Каждая буква находит себя и свою пару в другом регистре, остальные знаки - только себя
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM Letters a CROSS JOIN Letters b WHERE" + same, Integer.class))
+                    .isEqualTo(lower.length() * 4 + all.length() - lower.length() * 2);
+        } finally {
+            jdbc.execute("DROP TABLE Letters");
+        }
+    }
+
+    /** Поиск идет частями от новых записей к старым, результат тот же, что при просмотре всего периода. */
+    @Test
+    void latestRowsAreExactWhereverTheTextIs() {
+        jdbc.update("DELETE FROM EventLogSync");
+        int rows = LogService.FIRST_SEARCH_ROWS + 500;
+        jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, search_content) "
+                + "SELECT n, DATEADD(SECOND, n / 3, ?), ?, CASE WHEN n IN (5, 100, 10400) THEN N'редкий ' ELSE N'' END + N'частый' "
+                + "FROM (SELECT TOP (?) ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS n "
+                + "FROM sys.all_columns a CROSS JOIN sys.all_columns b) x", DAY, DAY, rows);
+        LocalDateTime end = DAY.plusDays(1);
+
+        assertThat(latest(3, "частый", DAY, end)).containsExactly((long) rows, rows - 1L, rows - 2L);
+        assertThat(latest(1, "редкий", DAY, end)).containsExactly(10400L);
+        assertThat(latest(2, "редкий", DAY, end)).containsExactly(10400L, 100L);
+        assertThat(latest(4, "редкий", DAY, end)).containsExactly(10400L, 100L, 5L);
+        assertThat(latest(4, "редкий", DAY.plusSeconds(30), null)).containsExactly(10400L, 100L);
+        assertThat(latest(4, "редкий", null, DAY.plusSeconds(30))).containsExactly(5L);
+        assertThat(latest(4, "нет такого", DAY, end)).isEmpty();
+    }
+
+    private List<Long> latest(int limit, String text, LocalDateTime from, LocalDateTime to) {
+        return logs.findLatest(limit, null, text, from, to, null, null, null, null, null, null)
+                .stream().map(Log::getId).toList();
+    }
+
     @Test
     void emptyResult() {
         assertThat(page(0, 10, null, "нет такого", null, null, null))

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 @RequiredArgsConstructor
@@ -20,6 +21,8 @@ public class LogService {
     static final int MAX_PAGE_SIZE = 1000;
 
     private static final int GUID_LENGTH = 36;
+    /** Среди скольких последних записей периода текст ищется сначала. */
+    static final int FIRST_SEARCH_ROWS = 10_000;
 
     private static final String SELECT_LOGS = "SELECT els.row_id as id, els.event_date as timestamp, els.comment as message, els.data_info as dataInfo, " +
             "u.user_name as userName, en.event_human_name as eventName, c.computer_name as computerName, " +
@@ -101,8 +104,37 @@ public class LogService {
             List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
             List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
 
+        boolean textOnly = search != null && !search.isBlank() && (guid == null || guid.isBlank())
+                && Stream.of(computerIds, userIds, appIds, eventIds, severityIds, metadataIds)
+                .allMatch(ids -> ids == null || ids.isEmpty());
+        if (textOnly) {
+            // Частый текст обычно есть среди последних записей, просматривать ради него весь период незачем.
+            // Каждая попытка в 10 раз больше прежней, поэтому для редкого текста лишней работы немного
+            for (long latest = FIRST_SEARCH_ROWS; ; latest *= 10) {
+                LocalDateTime start = dateOfLatest(latest, from, to);
+                if (start == null) {
+                    break; // в периоде столько записей нет
+                }
+                List<Log> found = findPage(filter(null, search, start, to, null, null, null, null, null, null),
+                        "DESC", 0, limit);
+                if (found.size() == limit) {
+                    return found; // просмотрены все записи не старше start, значит новее найденных нет
+                }
+            }
+        }
         return findPage(filter(guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds),
                 "DESC", 0, limit);
+    }
+
+    /** Дата записи, которая идет за указанным числом последних записей периода, или null, если их меньше. */
+    private LocalDateTime dateOfLatest(long rows, LocalDateTime from, LocalDateTime to) {
+        StringBuilder where = new StringBuilder(" WHERE 1=1 ");
+        List<Object> params = new ArrayList<>();
+        addPeriod(where, params, from, to);
+        params.add(rows);
+        List<LocalDateTime> dates = jdbcTemplate.queryForList("SELECT els.event_date FROM EventLogSync els" + where
+                + " ORDER BY els.event_date DESC OFFSET ? ROWS FETCH NEXT 1 ROWS ONLY", LocalDateTime.class, params.toArray());
+        return dates.isEmpty() ? null : dates.get(0);
     }
 
     /** Отбор по EventLogSync els. */
@@ -111,7 +143,8 @@ public class LogService {
 
     /**
      * Сначала находит по индексу номера нужной страницы и только потом читает сами записи: иначе для далекой
-     * страницы сервер прочитал бы и все предыдущие.
+     * страницы сервер прочитал бы и все предыдущие. LOOP закрепляет этот порядок: план, запомненный для короткого
+     * периода, сервер использует и для длинного, а там он мог бы заново просматривать весь период.
      */
     private List<Log> findPage(Filter filter, String direction, long offset, int size) {
         String order = " ORDER BY els.event_date " + direction + ", els.row_id " + direction;
@@ -119,7 +152,7 @@ public class LogService {
         params.add(offset);
         params.add(size);
         return jdbcTemplate.query(SELECT_LOGS + "FROM (SELECT els.row_id" + filter.from() + order
-                        + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) page JOIN EventLogSync els ON els.row_id = page.row_id "
+                        + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) page INNER LOOP JOIN EventLogSync els ON els.row_id = page.row_id "
                         + getJoins() + order + filter.option(),
                 new BeanPropertyRowMapper<>(Log.class), params.toArray());
     }
@@ -138,14 +171,7 @@ public class LogService {
         StringBuilder where = new StringBuilder(" WHERE 1=1 ");
         List<Object> params = new ArrayList<>();
 
-        if (from != null) {
-            where.append(" AND els.event_date >= ? ");
-            params.add(from);
-        }
-        if (to != null) {
-            where.append(" AND els.event_date <= ? ");
-            params.add(to);
-        }
+        addPeriod(where, params, from, to);
         boolean hasPeriod = !params.isEmpty();
         String period = where.toString();
         List<Object> periodParams = List.copyOf(params);
@@ -165,8 +191,9 @@ public class LogService {
         String hint = "";
         String option = "";
         if (search != null && !search.isBlank()) {
-            // Просмотр не должен занимать все ядра сервера, на котором работает и 1С
-            option = " OPTION (MAXDOP 4)";
+            // Просмотр не должен занимать все ядра сервера, на котором работает и 1С. План составляется заново:
+            // запомненный для короткого периода не годится для длинного
+            option = " OPTION (MAXDOP 4, RECOMPILE)";
             if (params.size() == periodParams.size()) {
                 // Других отборов нет, просматривать придется весь период. Без подсказки (1 - кластерный индекс)
                 // сервер может искать каждую запись периода отдельно, это на порядок дольше
@@ -205,6 +232,17 @@ public class LogService {
                 LEFT JOIN Metadata m ON els.metadata_id = m.metadata_id
                 LEFT JOIN SeverityLevels sl ON els.severity = sl.severity_id
                 """;
+    }
+
+    private static void addPeriod(StringBuilder where, List<Object> params, LocalDateTime from, LocalDateTime to) {
+        if (from != null) {
+            where.append(" AND els.event_date >= ? ");
+            params.add(from);
+        }
+        if (to != null) {
+            where.append(" AND els.event_date <= ? ");
+            params.add(to);
+        }
     }
 
     private void addInClause(StringBuilder where, List<Object> params, String column, List<Integer> ids) {

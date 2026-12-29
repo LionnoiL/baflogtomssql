@@ -39,6 +39,15 @@ public abstract class MssqlTestBase {
         return MSSQL.getJdbcUrl();
     }
 
+    /** Переключает класс тестов на новую базу с указанной сортировкой. Вызывается из @BeforeAll. */
+    protected static void useDatabaseWithCollation(String collation) throws SQLException {
+        String name = "Logs_" + collation;
+        jdbc.execute("CREATE DATABASE " + name + " COLLATE " + collation);
+        jdbc = new JdbcTemplate(new DriverManagerDataSource(
+                url() + ";databaseName=" + name, MSSQL.getUsername(), MSSQL.getPassword()));
+        applySchema();
+    }
+
     /** Выполняет те же скрипты, что и сервис при старте. */
     protected static void applySchema() throws SQLException {
         try (Connection connection = jdbc.getDataSource().getConnection()) {
