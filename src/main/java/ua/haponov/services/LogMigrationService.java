@@ -180,6 +180,11 @@ public class LogMigrationService {
         mssqlConn.commit();
         dictionaryService.refreshEventCache();
 
+        SourceCleanup cleanup = new SourceCleanup(sqlitePath, mssqlConn);
+        if (state.maxTicks() != null && settingsService.isCleanupSQLiteEnabled()) {
+            cleanup.deletePending(state.maxTicks()); // то, что не удалось удалить в прошлых циклах
+        }
+
         long total = 0;
         List<SourceLog.Row> rows;
         do {
@@ -193,6 +198,11 @@ public class LogMigrationService {
             insert(mssqlConn, rows, state, dictionaries);
             state = state.advance(rows);
             state.save(mssqlConn);
+            // Настройка перечитывается для каждой пачки: догоняющий перенос может идти долго
+            boolean deleteFromSource = settingsService.isCleanupSQLiteEnabled();
+            if (deleteFromSource) {
+                cleanup.schedule(rows.get(0).rowId(), state.lastSourceRowId());
+            }
             mssqlConn.commit();
             total += rows.size();
 
@@ -200,12 +210,8 @@ public class LogMigrationService {
             log.info("Successfully transferred {} records in {} ms (speed: {} rec/sec).",
                     rows.size(), duration, rows.size() * 1000L / Math.max(duration, 1));
 
-            // Настройка перечитывается для каждой пачки: догоняющий перенос может идти долго
-            if (settingsService.isCleanupSQLiteEnabled()) {
-                long firstId = rows.get(0).rowId();
-                int deleted = SourceLog.deleteRange(sqlitePath, firstId, state.lastSourceRowId());
-                log.info("Cleared {} records in SQLite with ID range [{} - {}].",
-                        deleted, firstId, state.lastSourceRowId());
+            if (deleteFromSource) {
+                cleanup.deletePending(state.maxTicks());
             }
         } while (rows.size() == batchSize && !Thread.currentThread().isInterrupted());
 

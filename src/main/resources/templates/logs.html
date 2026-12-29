@@ -988,15 +988,20 @@
             .map(cb => cb.value)
             .join(',');
 
-        // Включение удаления сохраняется последним: если срок или исключения не приняты, оно не включится.
+        // Выключение удаления сохраняется первым, включение - последним: если другое поле не принято,
+        // удаление выключится, но не включится.
+        const flags = [
+            {key: 'cleanup_sqlite_enabled', value: document.getElementById('cleanupSQLiteEnabled').checked.toString()},
+            {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()}
+        ];
         const settings = [
+            ...flags.filter(f => f.value === 'false'),
             {key: 'cleanup_days', value: document.getElementById('cleanupDays').value},
             {key: 'cleanup_excluded_event_ids', value: document.getElementById('excludedEventIds').value},
             {key: 'weekend_days', value: selectedWeekends},
             {key: 'night_start_time', value: document.getElementById('nightStartTime').value},
             {key: 'night_end_time', value: document.getElementById('nightEndTime').value},
-            {key: 'cleanup_sqlite_enabled', value: document.getElementById('cleanupSQLiteEnabled').checked.toString()},
-            {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()}
+            ...flags.filter(f => f.value === 'true')
         ];
 
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;

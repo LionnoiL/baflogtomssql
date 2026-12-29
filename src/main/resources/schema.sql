@@ -105,6 +105,15 @@ CREATE TABLE SyncState
 )
 GO
 
+-- Перенесенные строки журнала, которые еще предстоит удалить из файла SQLite (номера rowID журнала)
+IF OBJECT_ID('PendingSourceDelete', 'U') IS NULL
+CREATE TABLE PendingSourceDelete
+(
+    first_id BIGINT PRIMARY KEY,
+    last_id  BIGINT NOT NULL
+)
+GO
+
 IF OBJECT_ID('Settings', 'U') IS NULL
 CREATE TABLE Settings
 (

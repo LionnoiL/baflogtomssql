@@ -10,6 +10,10 @@ import ua.haponov.MssqlTestBase;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -240,6 +244,67 @@ class LogMigrationServiceTest extends MssqlTestBase {
         assertThat(offset()).isZero();
     }
 
+    @Test
+    void failedDeletionIsRetriedAndDoesNotStopMigration() throws Exception {
+        events(1, 2, 0);
+        migration.runMigration(); // до включения настройки: эти строки остаются в журнале
+        setting("cleanup_sqlite_enabled", "true");
+        events(3, 9, 0);
+
+        // 1С читает журнал: записывать в файл нельзя
+        try (Connection reader = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement stmt = reader.createStatement();
+             ResultSet open = stmt.executeQuery("SELECT rowID FROM EventLog")) {
+            open.next();
+            migration.runMigration();
+        }
+        assertThat(rowIds()).hasSize(9);
+        assertThat(journalIds()).hasSize(9);
+
+        migration.runMigration(); // новых строк нет, но остаток удаляется
+        assertThat(journalIds()).containsExactly(1L, 2L);
+        assertThat(count("PendingSourceDelete")).isZero();
+    }
+
+    @Test
+    void pendingDeletionWaitsWhileSettingIsOff() {
+        setting("cleanup_sqlite_enabled", "false");
+        events(1, 6, 0);
+        migration.runMigration();
+        jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 3)");
+
+        migration.runMigration();
+        assertThat(journalIds()).hasSize(6);
+
+        setting("cleanup_sqlite_enabled", "true");
+        migration.runMigration();
+        assertThat(journalIds()).containsExactly(4L, 5L, 6L);
+    }
+
+    @Test
+    void pendingDeletionIsDiscardedWhenNumberingRestarts() {
+        events(1, 4, 0);
+        migration.runMigration();
+        jdbc.update("INSERT INTO PendingSourceDelete VALUES (1, 4)");
+        recreateJournal();
+        events(1, 2, 1000);
+
+        migration.runMigration();
+        setting("cleanup_sqlite_enabled", "true");
+        migration.runMigration();
+
+        assertThat(rowIds()).hasSize(6);
+        assertThat(journalIds()).containsExactly(1L, 2L);
+    }
+
+    @Test
+    void rowsNewerThanTransferredAreNeverDeleted() throws Exception {
+        events(1, 2, 0);
+        events(3, 4, 1000);
+        assertThat(SourceLog.deleteRange(file.toString(), 1, 4, BASE + 500 * 10_000L)).isEqualTo(2);
+        assertThat(journalIds()).containsExactly(3L, 4L);
+    }
+
     // --- пункты 6-8
 
     @Test
@@ -329,6 +394,10 @@ class LogMigrationServiceTest extends MssqlTestBase {
                                       computerCode, appCode, eventCode, comment, metadataCodes, data, dataPresentation)
                 VALUES (?, 1, ?, 10, 0, ?, 1, 1, 1, 1, 'комментарий', '1', '', '')
                 """, id, BASE + second * 10_000L + 5_000, id);
+    }
+
+    private List<Long> journalIds() {
+        return journal.queryForList("SELECT rowID FROM EventLog ORDER BY rowID", Long.class);
     }
 
     private static List<Long> rowIds() {

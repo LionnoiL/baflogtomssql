@@ -135,8 +135,13 @@ final class SourceLog implements AutoCloseable {
         return value == null ? 0 : value;
     }
 
-    /** Удаляет перенесенные строки из файла журнала. Вызывается только при включенном cleanup_sqlite_enabled. */
-    static int deleteRange(String path, long firstId, long lastId) throws SQLException {
+    /**
+     * Удаляет перенесенные строки из файла журнала. Вызывается только при включенном cleanup_sqlite_enabled.
+     *
+     * @param maxTicks наибольшая дата среди перенесенных строк. Более новые не удаляются: если файл журнала
+     *                 только что заменили, под теми же номерами в нем уже другие, не перенесенные строки
+     */
+    static int deleteRange(String path, long firstId, long lastId, long maxTicks) throws SQLException {
         SQLiteConfig config = new SQLiteConfig();
         config.resetOpenMode(SQLiteOpenMode.CREATE);
         try (Connection conn = config.createConnection("jdbc:sqlite:" + path);
@@ -154,9 +159,10 @@ final class SourceLog implements AutoCloseable {
 
             int deleted;
             try (PreparedStatement delete = conn.prepareStatement(
-                    "DELETE FROM EventLog WHERE rowID >= ? AND rowID <= ?")) {
+                    "DELETE FROM EventLog WHERE rowID >= ? AND rowID <= ? AND date <= ?")) {
                 delete.setLong(1, firstId);
                 delete.setLong(2, lastId);
+                delete.setLong(3, maxTicks);
                 deleted = delete.executeUpdate();
             }
             stmt.execute("PRAGMA incremental_vacuum(100)");

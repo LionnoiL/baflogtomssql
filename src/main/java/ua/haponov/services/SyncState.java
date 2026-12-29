@@ -34,6 +34,8 @@ record SyncState(long lastSourceRowId, long rowIdOffset, Long lastRowTicks, Long
                 : stored != null ? state.resetReason(source) : initialResetReason(state, source, conn);
         if (reason != null) {
             state = state.reset(source, conn, reason);
+            // Старые номера теперь могут принадлежать еще не перенесенным строкам
+            SourceCleanup.discardPending(conn);
         }
         if (!state.equals(stored)) {
             state.save(conn);

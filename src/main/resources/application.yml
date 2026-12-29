@@ -1,5 +1,5 @@
+# Логины и пароли - без значений по умолчанию: пока они не заданы, сервис не запускается
 app:
-  # Без значений по умолчанию: пока логин и пароль не заданы, сервис не запускается
   security:
     username: ${APP_USERNAME}
     password: ${APP_PASSWORD}
@@ -7,8 +7,8 @@ app:
     path: ${SQLITE_PATH}
   mssql:
     url: "jdbc:sqlserver://${MSSQL_HOST:10.10.10.10}:${MSSQL_PORT:1433};databaseName=${MSSQL_DB:Logs1C};encrypt=false;trustServerCertificate=true;sslProtocol=TLSv1;"
-    username: ${MSSQL_USER:sa}
-    password: ${MSSQL_PASS:password}
+    username: ${MSSQL_USER}
+    password: ${MSSQL_PASS}
   migration:
     batch-size: ${BATCH_SIZE:1000}
     interval-ms: ${INTERVAL_MS:60000}
