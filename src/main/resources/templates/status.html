@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- Коротко о переносе одной базы (StatusReport.Base) -->
+<span class="small text-muted" th:fragment="base(base)"><span
+        th:text="${#messages.msg('status.transfer.' + base.transfer)}"></span><span th:if="${base.lastRecord != null}"
+        th:text="|; #{status.last-record(${#temporals.format(base.lastRecord, 'dd.MM.yyyy HH:mm:ss')})}|"></span><span th:if="${base.records != null}"
+        th:text="|; #{status.records(${#numbers.formatInteger(base.records, 1, 'WHITESPACE')}, ${#strings.toString(base.dataMb)}, ${#strings.toString(base.transactionLogMb)})}|"></span></span>
+</body>
+</html>

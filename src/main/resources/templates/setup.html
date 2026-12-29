@@ -18,8 +18,8 @@
     <div class="d-flex align-items-center border-bottom pb-2 mb-3">
         <img th:src="@{/logo.png}" alt="Logo" height="40" class="me-3">
         <h1 class="fs-4 mb-0" th:text="#{setup.title}">Базы</h1>
-        <a class="btn btn-sm btn-outline-secondary ms-auto me-2" th:if="${!bases.isEmpty()}" th:href="@{/logs}" th:text="#{tab.log}">Журнал</a>
-        <form th:action="@{/logout}" method="post" th:classappend="${bases.isEmpty()} ? 'ms-auto' : ''">
+        <a class="btn btn-sm btn-outline-secondary ms-auto me-2" th:if="${!status.bases.isEmpty()}" th:href="@{/logs}" th:text="#{tab.log}">Журнал</a>
+        <form th:action="@{/logout}" method="post" th:classappend="${status.bases.isEmpty()} ? 'ms-auto' : ''">
             <button type="submit" class="btn btn-sm btn-outline-secondary" th:text="#{page.logout}">Выйти</button>
         </form>
     </div>
@@ -28,7 +28,7 @@
     <div class="alert alert-danger" th:if="${damaged and !fromSettings}" th:text="#{setup.error.config-damaged(${configDir})}"></div>
     <div class="alert alert-info" th:if="${fromSettings}" th:text="#{setup.from-settings}"></div>
 
-    <section class="mb-4" th:if="${!bases.isEmpty()}">
+    <section class="mb-4" th:if="${!status.bases.isEmpty()}">
         <h2 class="fs-5" th:text="#{setup.added}">Подключенные базы</h2>
         <div class="table-responsive">
             <table class="table table-sm align-middle">
@@ -37,11 +37,16 @@
                     <th th:text="#{setup.journal}">Журнал</th><th th:text="#{setup.status}">Состояние</th><th></th>
                 </tr></thead>
                 <tbody>
-                <tr th:each="base : ${bases}">
+                <tr th:each="base : ${status.bases}">
                     <td><a th:href="@{/logs(base=${base.id})}" th:text="${base.name}"></a></td>
                     <td th:text="${base.id}"></td>
-                    <td class="path" th:text="${base.journal}"></td>
-                    <td th:text="${#messages.msg('setup.status.' + base.status)}"></td>
+                    <td class="path" th:text="${journals[base.id]}"></td>
+                    <td>
+                        <div th:text="${#messages.msg('setup.status.' + base.state)}" th:classappend="${base.state == 'UP' or base.state == 'UNKNOWN'} ? '' : 'text-danger'"></div>
+                        <div class="small text-danger" th:if="${base.reason != null or base.lastError != null}"
+                             th:text="${base.reason != null ? base.reason : base.lastError.text}"></div>
+                        <div class="small text-muted" th:replace="~{status :: base(${base})}"></div>
+                    </td>
                     <td class="text-end">
                         <form th:if="${!fromSettings}" th:action="@{/setup/bases/detach}" method="post"
                               th:data-question="#{setup.detach.question(${base.name})}" onsubmit="return confirm(this.dataset.question)">
@@ -53,6 +58,17 @@
                 </tbody>
             </table>
         </div>
+    </section>
+
+    <section class="mb-4" th:if="${!status.bases.isEmpty()}">
+        <h2 class="fs-5" th:text="#{status.disks}">Место на дисках</h2>
+        <div class="alert alert-warning" th:each="warning : ${status.warnings}" th:text="${warning}"></div>
+        <div th:each="disk : ${status.disks}">
+            <strong th:text="${disk.name}"></strong>
+            <span th:text="#{status.disk.free(${#strings.toString(disk.freeGb)}, ${#strings.toString(disk.totalGb)})}"></span>
+            <span class="text-muted" th:text="${#strings.listJoin(disk.usedFor, ', ')}"></span>
+        </div>
+        <div class="text-muted" th:each="disk : ${status.unknownDisks}" th:text="|${disk.usedFor}: ${disk.reason}|"></div>
     </section>
 
     <section class="mb-4" th:if="${!fromSettings and !damaged and connection == null}">
@@ -225,7 +241,7 @@
         <h2 class="fs-5">MS SQL</h2>
         <p class="mb-1" th:text="|${connection.server}${connection.port == null ? '' : ':' + connection.port}, ${connection.login}|"></p>
         <div class="alert alert-warning form-block" th:if="${connection.oldTls}" th:text="#{setup.old-tls}"></div>
-        <form th:if="${bases.isEmpty() and pending == null}" th:action="@{/setup/connection/forget}" method="post"
+        <form th:if="${status.bases.isEmpty() and pending == null}" th:action="@{/setup/connection/forget}" method="post"
               th:data-question="#{setup.forget.question(${connection.login})}" onsubmit="return confirm(this.dataset.question)">
             <button class="btn btn-sm btn-outline-secondary" th:text="#{setup.forget}"></button>
         </form>

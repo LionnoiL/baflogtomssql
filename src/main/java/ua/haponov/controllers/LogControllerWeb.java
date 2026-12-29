@@ -1,6 +1,7 @@
 package ua.haponov.controllers;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -15,6 +16,7 @@ import ua.haponov.services.DictionaryService;
 import ua.haponov.services.JournalChangeService;
 import ua.haponov.services.LogService;
 import ua.haponov.services.SettingsService;
+import ua.haponov.status.StatusService;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -31,6 +33,7 @@ public class LogControllerWeb {
     private final LogService logService;
     private final DictionaryService dictionaryService;
     private final InfoBases infoBases;
+    private final StatusService statusService;
     private final JournalChangeService journalChangeService;
 
     @GetMapping
@@ -75,6 +78,7 @@ public class LogControllerWeb {
         model.addAttribute("currentBase", BaseContext.current());
         model.addAttribute("textJournal", JournalPath.isTextJournal(BaseContext.current().sqlitePath()));
         model.addAttribute("transactionEvents", String.join(" ", SettingsService.TRANSACTION_EVENTS));
+        model.addAttribute("status", statusService.report(List.of(BaseContext.current()), LocaleContextHolder.getLocale()));
         model.addAttribute("journalChange", journalChangeService.current());
         model.addAttribute("severityLevels", severityLevels);
         model.addAttribute("appSources", appSources);

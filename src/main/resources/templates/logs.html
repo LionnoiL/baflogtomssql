@@ -269,6 +269,9 @@
         </form>
     </div>
 
+    <div class="alert alert-warning py-2 mb-2" th:each="warning : ${status.warnings}" th:text="${warning}"></div>
+    <div class="alert alert-danger py-2 mb-2" th:if="${journalChange == null and status.bases[0].reason != null}"
+         th:text="|#{setup.status.DEGRADED}: ${status.bases[0].reason}|"></div>
     <div class="alert alert-danger mb-2" th:if="${journalChange != null}">
         <p class="fw-bold mb-1" th:text="#{journal.changed.title}">Перенос остановлен: изменился путь к журналу</p>
         <div><span th:text="#{journal.changed.previous}">Было:</span> <code th:text="${journalChange.previousPath}"></code></div>
@@ -819,7 +822,10 @@
 
     </div>
 
-    <div class="text-end text-muted small px-3 border-top" id="buildInfo" th:text="|baf-log-to-mssql ${@buildInfo.text()}|"></div>
+    <div class="d-flex text-muted small px-3 border-top">
+        <span th:replace="~{status :: base(${status.bases[0]})}"></span>
+        <span class="ms-auto ps-3 text-nowrap" id="buildInfo" th:text="|baf-log-to-mssql ${@buildInfo.text()}|"></span>
+    </div>
 
 </div>
 

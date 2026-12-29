@@ -1,15 +1,18 @@
 package ua.haponov.setup;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.ui.Model;
-import ua.haponov.bases.BasesHealth;
+import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.InfoBases;
 import ua.haponov.bases.SetupStore;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.SettingsService;
+import ua.haponov.status.StatusService;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 /** Данные для страницы /setup. Пароля сервисного логина среди них нет. */
 @Component
@@ -20,15 +23,12 @@ public class SetupPage {
     public record FoundBase(String name, String journal, JournalInfo info, String journalError, boolean added) {
     }
 
-    public record AddedBase(String id, String name, String journal, String status) {
-    }
-
     public record ConnectionView(String server, Integer port, String login, boolean oldTls) {
     }
 
     private final SetupStore store;
     private final InfoBases bases;
-    private final BasesHealth health;
+    private final StatusService status;
     private final ClusterBases cluster;
     private final SetupService setup;
 
@@ -50,8 +50,8 @@ public class SetupPage {
         model.addAttribute("configDir", store.dir().toString());
         model.addAttribute("connection", connected ? new ConnectionView(state.connection().server(), state.connection().port(),
                 state.connection().login(), state.connection().oldTls()) : null);
-        model.addAttribute("bases", bases.all().stream().map(base ->
-                new AddedBase(base.id(), base.name(), base.sqlitePath(), health.status(base).getCode())).toList());
+        model.addAttribute("status", status.report(bases.all(), LocaleContextHolder.getLocale()));
+        model.addAttribute("journals", bases.all().stream().collect(Collectors.toMap(InfoBase::id, InfoBase::sqlitePath)));
         model.addAttribute("detached", state.detached());
         model.addAttribute("pending", state.pending() == null ? null : state.pending().base());
         model.addAttribute("events", DictionaryService.standardEvents().stream()

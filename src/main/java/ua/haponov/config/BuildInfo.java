@@ -53,9 +53,14 @@ public class BuildInfo implements InfoContributor {
         return version;
     }
 
+    /** Например: f4f5c56 или f4f5c56, modified */
+    public String commit() {
+        return commit + (Boolean.TRUE.equals(dirty) ? ", modified" : "");
+    }
+
     /** Например: 1.0.0 (f4f5c56, modified), 2026-12-29 16:40 */
     public String text() {
-        return version + " (" + commit + (Boolean.TRUE.equals(dirty) ? ", modified" : "") + ")"
+        return version + " (" + commit() + ")"
                 + (time == null ? "" : ", " + TIME.format(time.atZone(ZoneId.systemDefault())));
     }
 

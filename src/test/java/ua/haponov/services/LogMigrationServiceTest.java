@@ -498,7 +498,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
 
     private Runnable service(Path path) {
         LogMigrationService service = new LogMigrationService(BATCH, jdbc.getDataSource(),
-                new SettingsService(jdbc), new DictionaryService(jdbc), journalChanges);
+                new SettingsService(jdbc), new DictionaryService(jdbc), journalChanges, new TransferStatus());
         return () -> service.runMigration(path.toString());
     }
 

@@ -164,6 +164,11 @@ final class TextJournal implements AutoCloseable {
         }
     }
 
+    /** Записи, возможно, есть, но читать их рано: еще не известно, какими кодами они сделаны. */
+    boolean isWaiting() {
+        return position != null && !memory.restarts.isLocated();
+    }
+
     /** @return можно ли читать дальше: известно, какими кодами сделаны следующие записи */
     private boolean locateCodes() throws IOException {
         if (position == null || memory.restarts.isLocated()) {

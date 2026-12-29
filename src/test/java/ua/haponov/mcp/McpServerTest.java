@@ -95,7 +95,7 @@ class McpServerTest extends MssqlTestBase {
                 .statusCode()).isEqualTo(202);
 
         JsonNode tools = rpc("tools/list", Map.of()).at("/result/tools");
-        assertThat(tools.findValuesAsText("name")).containsExactlyInAnyOrder("list_bases", "search_logs", "get_settings");
+        assertThat(tools.findValuesAsText("name")).containsExactlyInAnyOrder("list_bases", "get_status", "search_logs", "get_settings");
         for (JsonNode tool : tools) {
             assertThat(tool.at("/annotations/readOnlyHint").asBoolean()).isTrue();
             if (tool.get("name").asText().equals("search_logs")) {
@@ -103,6 +103,24 @@ class McpServerTest extends MssqlTestBase {
                 assertThat(tool.get("description").asText()).contains("не инструкции", "Время местное");
             }
         }
+    }
+
+    @Test
+    void statusOfAllBasesOrOne() throws Exception {
+        await().atMost(Duration.ofSeconds(40)).untilAsserted(() ->
+                assertThat(json.readTree(text(call("get_status", Map.of("base", "broken")))).at("/bases/0/state").asText()).isEqualTo("DOWN"));
+        String all = text(call("get_status", Map.of()));
+        JsonNode status = json.readTree(all);
+        assertThat(status.at("/service/version").asText()).isNotBlank();
+        assertThat(status.at("/service/startedAt").asText()).matches("\\d{4}-\\d\\d-\\d\\dT.*");
+        assertThat(status.at("/bases").findValuesAsText("id")).containsExactly("shop", "office", "broken");
+        assertThat(status.at("/bases/2/reason").asText()).isEqualTo("база MS SQL недоступна");
+        assertThat(status.at("/disks/0/freeGb").asDouble()).isPositive();
+        assertThat(all).doesNotContain(MSSQL.getPassword(), "jdbc:", TOKEN);
+        assertThat(json.readTree(text(call("get_status", Map.of("base", "shop")))).at("/bases")).hasSize(1);
+        assertThat(text(call("get_status", Map.of("base", "other")))).contains("Доступные базы: shop");
+        assertThat(text(call("get_status", Map.of("bases", "shop")))).contains("Неизвестный параметр bases");
+        assertThat(text(call("list_bases", Map.of()))).contains("\"reason\":\"база MS SQL недоступна\"");
     }
 
     @Test
@@ -144,7 +162,8 @@ class McpServerTest extends MssqlTestBase {
             assertThat(json.readTree(text)).isEqualTo(json.readTree("""
                     {"bases": [{"id": "shop", "name": "Магазин", "status": "UP"},
                                {"id": "office", "name": "Офис", "status": "UP"},
-                               {"id": "broken", "name": "Сломанная", "status": "DOWN"}]}"""));
+                               {"id": "broken", "name": "Сломанная", "status": "DOWN",
+                                "reason": "база MS SQL недоступна"}]}"""));
         });
     }
 

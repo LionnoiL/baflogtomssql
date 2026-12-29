@@ -149,6 +149,7 @@ public class LogMigrationService {
     private final SettingsService settingsService;
     private final DictionaryService dictionaryService;
     private final JournalChangeService journalChangeService;
+    private final TransferStatus status;
     private final Map<String, TextJournal.Memory> textJournals = new ConcurrentHashMap<>();
     /** Не final: в тестах ждать незачем. */
     Duration settleTime = Duration.ofSeconds(30);
@@ -157,12 +158,14 @@ public class LogMigrationService {
                                DataSource dataSource,
                                SettingsService settingsService,
                                DictionaryService dictionaryService,
-                               JournalChangeService journalChangeService) {
+                               JournalChangeService journalChangeService,
+                               TransferStatus status) {
         this.batchSize = batchSize;
         this.dataSource = dataSource;
         this.settingsService = settingsService;
         this.dictionaryService = dictionaryService;
         this.journalChangeService = journalChangeService;
+        this.status = status;
     }
 
     @EventListener
@@ -197,10 +200,13 @@ public class LogMigrationService {
             }
         } catch (JournalChangedException e) {
             journalChangeService.report(e.change());
+            status.failed(journalPath, e);
             log.error(e.getMessage());
         } catch (NoSuchFileException e) {
+            status.failed(journalPath, e);
             log.error("Error during migration: journal file '{}' is not found", e.getMessage());
         } catch (Exception e) {
+            status.failed(journalPath, e);
             log.error("Error during migration: {}", e.getMessage());
         }
     }
@@ -279,12 +285,23 @@ public class LogMigrationService {
             if (!events.isEmpty()) {
                 logBatch(events.size(), startTime);
             }
+            if (!finished) {
+                status.loading();
+            }
 
             if (deleteFromSource) {
                 cleanup.deletePending(state.maxTicks());
             }
         }
         logCycle(total, filter);
+        succeeded(true);
+    }
+
+    /** Прерванный при остановке цикл не считается: журнал прочитан не весь. */
+    private void succeeded(boolean caughtUp) {
+        if (!Thread.currentThread().isInterrupted()) {
+            status.succeeded(caughtUp);
+        }
     }
 
     /** Сколько записей прочитать, чтобы добрать пачку: по одной читать невыгодно, если большая часть пропускается. */
@@ -360,6 +377,9 @@ public class LogMigrationService {
                     journal.save(mssqlConn);
                     filter.save(mssqlConn);
                     mssqlConn.commit();
+                    if (!journal.position().atEnd()) {
+                        status.loading();
+                    }
                 }
                 if (!rows.isEmpty()) {
                     total += rows.size();
@@ -370,6 +390,7 @@ public class LogMigrationService {
             }
             journal.finished();
             logCycle(total, filter);
+            succeeded(!journal.isWaiting());
         }
     }
 

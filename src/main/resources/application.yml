@@ -7,6 +7,8 @@ app:
     query-timeout-seconds: ${API_QUERY_TIMEOUT_SECONDS:30} # предел каждого запроса к MS SQL для /api/logs
   config:
     dir: config # папка для bases.json: подключение и базы, добавленные на странице сервиса
+  disk:
+    min-free-gb: 5 # меньше - предупреждение на странице, в логе и в get_status; 0 - не предупреждать
   onec:
     srvinfo: "" # папка srvinfo сервера 1С: страница покажет список его баз
   mcp:

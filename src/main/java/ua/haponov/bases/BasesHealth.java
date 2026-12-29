@@ -7,6 +7,7 @@ import org.springframework.boot.actuate.health.Status;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import ua.haponov.services.JournalChangeService;
+import ua.haponov.services.TransferStatus;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -31,6 +32,7 @@ public class BasesHealth implements HealthIndicator {
     private final SetupStore store;
     private final DataSource dataSource;
     private final JournalChangeService journalChangeService;
+    private final TransferStatus transfer;
     private final Map<String, Status> database = new ConcurrentHashMap<>();
 
     /** Проверяет базу, выбранную в {@link BaseContext}. */
@@ -55,6 +57,10 @@ public class BasesHealth implements HealthIndicator {
             Status status = status(base);
             statuses.add(status);
             health.withDetail(base.id(), status.getCode());
+            String reason = reason(base);
+            if (reason != null) {
+                health.withDetail(base.id() + ".reason", reason); // точки в идентификаторе базы быть не может
+            }
         }
         return health.status(overall(statuses)).build();
     }
@@ -67,7 +73,21 @@ public class BasesHealth implements HealthIndicator {
     /** Последний известный результат, без обращения к базе. */
     public Status status(InfoBase base) {
         Status status = database.getOrDefault(base.id(), Status.UNKNOWN);
-        return status.equals(Status.UP) && journalChangeService.isPending(base.id()) ? DEGRADED : status;
+        return status.equals(Status.UP) && (journalChangeService.isPending(base.id()) || transfer.isFailing(base.id()))
+                ? DEGRADED : status;
+    }
+
+    /** Почему состояние DOWN или DEGRADED: ключ текста status.error.*; null, если все в порядке. */
+    public String reason(InfoBase base) {
+        Status status = status(base);
+        if (status.equals(Status.DOWN)) {
+            return "mssql-unavailable";
+        }
+        if (!status.equals(DEGRADED)) {
+            return null;
+        }
+        TransferStatus.Failure failure = transfer.of(base.id()).failure();
+        return journalChangeService.isPending(base.id()) || failure == null ? "journal-changed" : failure.code();
     }
 
     static Status overall(List<Status> statuses) {

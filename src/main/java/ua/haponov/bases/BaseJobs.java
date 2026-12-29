@@ -10,6 +10,8 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 import ua.haponov.services.CleanupService;
 import ua.haponov.services.LogMigrationService;
+import ua.haponov.services.TransferStatus;
+import ua.haponov.status.BaseStats;
 
 import java.time.Duration;
 import java.util.List;
@@ -19,9 +21,10 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
 
 /**
- * Перенос, очистка и проверка доступности каждой базы - отдельные задания в своих потоках: долгая работа или сбой одной базы
+ * Перенос, очистка, проверка доступности и сбор сведений каждой базы - отдельные задания в своих потоках: долгая работа или сбой одной базы
  * не задерживает остальные.
  */
 @Slf4j
@@ -30,7 +33,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 public class BaseJobs {
 
     private static final Duration HEALTH_INTERVAL = Duration.ofSeconds(15);
-    private static final int JOBS_PER_BASE = 3;
+    private static final Duration STATS_INTERVAL = Duration.ofSeconds(60);
+    private static final int JOBS_PER_BASE = 4;
     private static final int STOP_TIMEOUT_SECONDS = 10;
 
     private static final class Running {
@@ -44,6 +48,8 @@ public class BaseJobs {
     private final LogMigrationService migrationService;
     private final CleanupService cleanupService;
     private final BasesHealth health;
+    private final TransferStatus transfer;
+    private final BaseStats stats;
     private final ThreadPoolTaskScheduler scheduler;
     private final Map<String, Running> running = new ConcurrentHashMap<>();
 
@@ -66,9 +72,10 @@ public class BaseJobs {
         scheduler.setPoolSize(running.size() * JOBS_PER_BASE);
         state.jobs = List.of(
                 schedule(state, base, Duration.ofMillis(migrationIntervalMs),
-                        () -> run(base, () -> migrationService.runMigration(base.sqlitePath(), base.startDate()))),
-                schedule(state, base, Duration.ofMillis(cleanupIntervalMs), () -> run(base, cleanupService::cleanup)),
-                schedule(state, base, HEALTH_INTERVAL, health::probe));
+                        () -> migrate(base)),
+                schedule(state, base, Duration.ofMillis(cleanupIntervalMs), () -> run(cleanupService::cleanup, e -> { })),
+                schedule(state, base, HEALTH_INTERVAL, health::probe),
+                schedule(state, base, STATS_INTERVAL, () -> collectStats(base)));
     }
 
     private ScheduledFuture<?> schedule(Running state, InfoBase base, Duration interval, Runnable job) {
@@ -108,13 +115,33 @@ public class BaseJobs {
         }
     }
 
-    private void run(InfoBase base, Runnable job) {
+    private void migrate(InfoBase base) {
+        run(() -> migrationService.runMigration(base.sqlitePath(), base.startDate()), e -> transfer.failed(base.sqlitePath(), e));
+        BaseStats.Database known = stats.of(base.id()).database();
+        if (known != null && known.records() == 0) {
+            stats.collect(base); // после первой загрузки не показывать "записей: 0" еще минуту
+        }
+    }
+
+    /** Без MS SQL собирается остальное; о самой ошибке сообщает перенос. */
+    private void collectStats(InfoBase base) {
+        try {
+            schema.ensureReady(); // при первом запуске таблиц еще нет
+        } catch (RuntimeException e) {
+            log.debug("The database is not ready", e);
+        }
+        stats.collect(base);
+    }
+
+    private void run(Runnable job, Consumer<Exception> onFailure) {
         try {
             schema.ensureReady();
             job.run();
         } catch (BaseUnavailableException e) {
+            onFailure.accept(e);
             log.error("{}: {}", e.getMessage(), NestedExceptionUtils.getMostSpecificCause(e).getMessage());
         } catch (Exception e) {
+            onFailure.accept(e);
             log.error("Background job failed", e);
         }
     }
