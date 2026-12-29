@@ -112,6 +112,17 @@ class SecurityConfigTest extends MssqlTestBase {
     }
 
     @Test
+    void backgroundTasksReportShowsStatus() throws Exception {
+        jdbc.update("INSERT INTO EventNames (event_id, event_code) VALUES (1, '_$Job$_.Start'), (2, '_$Job$_.Fail')");
+        jdbc.update("INSERT INTO EventLogSync (row_id, event_date, transaction_date, session_id, event_id) VALUES "
+                + "(1, '20260304 10:00', '20260304', 1, 1), (2, '20260304 10:01', '20260304', 1, 2)");
+        String html = mvc.perform(get("/reports/fragment/integrations").with(httpBasic("admin", "test-password"))
+                        .param("from", "2026-03-04").param("to", "2026-03-04").param("lang", "ru"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(html).contains("Ошибка выполнения");
+    }
+
+    @Test
     void emptyCredentialsAreRefused() {
         SecurityConfig config = new SecurityConfig();
         assertThatThrownBy(() -> config.userDetailsService("admin", " ", config.passwordEncoder()))

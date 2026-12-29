@@ -893,21 +893,30 @@
                 const tbody = document.getElementById('appLogTableBody');
                 if (!data.recentLogs) return;
 
-                tbody.innerHTML = data.recentLogs.map(log => {
-                    const date = new Date(log.timestamp).toLocaleString();
+                tbody.replaceChildren(...data.recentLogs.map(log => {
                     let badgeClass = 'bg-secondary';
                     if (log.level === 'ERROR') badgeClass = 'bg-danger';
                     else if (log.level === 'WARN') badgeClass = 'bg-warning text-dark';
                     else if (log.level === 'INFO') badgeClass = 'bg-info text-dark';
 
-                    return `
-                            <tr>
-                                <td class="text-muted small">${date}</td>
-                                <td><span class="badge ${badgeClass}">${log.level}</span></td>
-                                <td class="text-break">${log.message}</td>
-                            </tr>
-                        `;
-                }).join('');
+                    // Только textContent: в сообщении может быть разметка из данных журнала
+                    const row = document.createElement('tr');
+
+                    const date = row.insertCell();
+                    date.className = 'text-muted small';
+                    date.textContent = new Date(log.timestamp).toLocaleString();
+
+                    const badge = document.createElement('span');
+                    badge.className = `badge ${badgeClass}`;
+                    badge.textContent = log.level;
+                    row.insertCell().appendChild(badge);
+
+                    const message = row.insertCell();
+                    message.className = 'text-break';
+                    message.textContent = log.message;
+
+                    return row;
+                }));
             })
             .catch(error => console.error('Ошибка загрузки логов приложения:', error));
     }

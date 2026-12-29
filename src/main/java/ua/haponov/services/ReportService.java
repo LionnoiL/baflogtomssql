@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import ua.haponov.dto.reports.*;
 
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -80,49 +81,51 @@ public class ReportService {
         List<Object> params = new ArrayList<>();
         String filter = createDateFilter(params, from, to);
 
+        // Номер сеанса используется повторно, поэтому запуск - это события сеанса от одного Start до следующего
         String sql = """
-                SELECT
-                                 session_id,
-                                 MAX(metadata_name) as metadata_name,
-                                 MAX(CASE
-                                     WHEN event_code = '_$Job$_.Succeed' THEN 'Успешно'
-                                     WHEN event_code = '_$Job$_.Fail' THEN 'Ошибка выполнения'
-                                     WHEN event_code = '_$Job$_.Error' THEN 'Системная ошибка'
-                                     WHEN event_code = '_$Job$_.Cancel' THEN 'Отменено'
-                                     WHEN event_code = '_$Job$_.Terminate' THEN 'Прервано'
-                                     ELSE 'Завершено'
-                                 END) as status,
-                                 MAX(CASE WHEN event_code = '_$Job$_.Start' THEN event_date END) as start_date,
-                                 MAX(CASE WHEN event_code <> '_$Job$_.Start' THEN event_date END) as end_date,
-                                 DATEDIFF(SECOND,
-                                     MAX(CASE WHEN event_code = '_$Job$_.Start' THEN event_date END),
-                                     MAX(CASE WHEN event_code <> '_$Job$_.Start' THEN event_date END)
-                                 ) as duration_sec
-                             FROM ViewEventLog
+                WITH JobEvents AS (
+                    SELECT session_id, metadata_name, event_code, event_date,
+                           SUM(CASE WHEN event_code = '_$Job$_.Start' THEN 1 ELSE 0 END)
+                               OVER (PARTITION BY session_id ORDER BY event_date, row_id
+                                     ROWS UNBOUNDED PRECEDING) AS run_no
+                    FROM ViewEventLog
                 """ + filter + """
-                                      AND event_code IN (
-                                      '_$Job$_.Start',
-                                      '_$Job$_.Finish',
-                                      '_$Job$_.Succeed',
-                                      '_$Job$_.Fail',
-                                      '_$Job$_.Error',
-                                      '_$Job$_.Cancel',
-                                      '_$Job$_.Terminate'
-                                  )
-                
-                                 GROUP BY session_id
-                                 HAVING MAX(CASE WHEN event_code = '_$Job$_.Start' THEN 1 ELSE 0 END) = 1
-                                 ORDER BY start_date ASC;
+                      AND event_code IN ('_$Job$_.Start', '_$Job$_.Finish', '_$Job$_.Succeed', '_$Job$_.Fail',
+                                         '_$Job$_.Error', '_$Job$_.Cancel', '_$Job$_.Terminate')
+                )
+                SELECT MAX(metadata_name) AS metadata_name,
+                       CASE
+                           WHEN MAX(CASE WHEN event_code = '_$Job$_.Error' THEN 1 END) = 1 THEN 'error'
+                           WHEN MAX(CASE WHEN event_code = '_$Job$_.Fail' THEN 1 END) = 1 THEN 'fail'
+                           WHEN MAX(CASE WHEN event_code = '_$Job$_.Terminate' THEN 1 END) = 1 THEN 'terminate'
+                           WHEN MAX(CASE WHEN event_code = '_$Job$_.Cancel' THEN 1 END) = 1 THEN 'cancel'
+                           WHEN MAX(CASE WHEN event_code = '_$Job$_.Succeed' THEN 1 END) = 1 THEN 'succeed'
+                           WHEN MAX(CASE WHEN event_code = '_$Job$_.Finish' THEN 1 END) = 1 THEN 'finish'
+                           ELSE 'running'
+                       END AS status,
+                       MIN(event_date) AS start_date,
+                       MAX(CASE WHEN event_code <> '_$Job$_.Start' THEN event_date END) AS end_date,
+                       DATEDIFF(SECOND, MIN(event_date),
+                                MAX(CASE WHEN event_code <> '_$Job$_.Start' THEN event_date END)) AS duration_sec
+                FROM JobEvents
+                WHERE run_no > 0
+                GROUP BY session_id, run_no
+                ORDER BY start_date
                 """;
 
         return jdbcTemplate.query(sql, (rs, rowNum) -> new BackgroundTaskDto(
                 rs.getString("metadata_name"),
+                rs.getString("status"),
                 rs.getString("start_date"),
                 rs.getString("end_date"),
                 rs.getLong("duration_sec")
         ), params.toArray());
     }
 
+    /**
+     * Сеансы без события завершения за последние 30 дней. Номер сеанса используется повторно, поэтому
+     * аварийно прерванный сеанс перестает показываться, когда его номер займет следующий.
+     */
     public List<CurrentUserDto> getCurrentUsers() {
 
         String sql = """
@@ -134,11 +137,11 @@ public class ReportService {
                         event_code,
                         event_date,
                         ROW_NUMBER() OVER (
-                            PARTITION BY user_uuid, session_id\s
-                            ORDER BY event_date DESC
+                            PARTITION BY session_id
+                            ORDER BY event_date DESC, row_id DESC
                         ) as rn
                     FROM ViewEventLog
-                    WHERE event_date >= CAST(GETDATE() AS DATE)
+                    WHERE event_date >= DATEADD(DAY, -30, GETDATE())
                       AND event_code IN ('_$Session$_.Start', '_$Session$_.Finish')
                 )
                 SELECT
@@ -186,6 +189,11 @@ public class ReportService {
         String nightLabel = messageSource.getMessage("reports.suspicion.night", null, "Ночное время", LocaleContextHolder.getLocale());
         String otherLabel = messageSource.getMessage("reports.suspicion.other", null, "Другое", LocaleContextHolder.getLocale());
 
+        // 23:00-06:00 проходит через полночь, 01:00-05:00 - нет
+        boolean overMidnight = hasNight && LocalTime.parse(nightStart).isAfter(LocalTime.parse(nightEnd));
+        String nightCondition = "(CAST(event_date AS TIME) >= ? " + (overMidnight ? "OR" : "AND")
+                + " CAST(event_date AS TIME) <= ?)";
+
         StringBuilder caseBuilder = new StringBuilder("CASE ");
         List<Object> caseParams = new ArrayList<>();
 
@@ -197,7 +205,7 @@ public class ReportService {
         }
 
         if (hasNight) {
-            caseBuilder.append("WHEN CAST(event_date AS TIME) >= ? OR CAST(event_date AS TIME) <= ? THEN ? ");
+            caseBuilder.append("WHEN ").append(nightCondition).append(" THEN ? ");
             caseParams.add(nightStart);
             caseParams.add(nightEnd);
             caseParams.add(nightLabel);
@@ -216,7 +224,7 @@ public class ReportService {
 
         if (hasNight) {
             if (hasWeekends) suspicionFilter.append(" OR ");
-            suspicionFilter.append("(CAST(event_date AS TIME) >= ? OR CAST(event_date AS TIME) <= ?)");
+            suspicionFilter.append(nightCondition);
             filterParams.add(nightStart);
             filterParams.add(nightEnd);
         }

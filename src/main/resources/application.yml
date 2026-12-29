@@ -25,6 +25,11 @@ management:
       show-details: when-authorized
 
 spring:
+  task:
+    scheduling:
+      pool:
+        # перенос и очистка не ждут друг друга
+        size: 2
   messages:
     basename: messages
     encoding: UTF-8

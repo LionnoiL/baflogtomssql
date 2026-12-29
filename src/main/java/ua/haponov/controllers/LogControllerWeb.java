@@ -81,8 +81,8 @@ public class LogControllerWeb {
         model.addAttribute("events", events);
         model.addAttribute("metadata", metadata);
 
-        model.addAttribute("currentPage", page);
-        model.addAttribute("pageSize", size);
+        model.addAttribute("currentPage", logsData.get("page"));
+        model.addAttribute("pageSize", logsData.get("size"));
         model.addAttribute("totalPages", logsData.get("totalPages"));
 
         return "logs";

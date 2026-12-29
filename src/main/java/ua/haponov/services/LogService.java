@@ -17,6 +17,10 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class LogService {
 
+    static final int MAX_PAGE_SIZE = 1000;
+    // Меньше 5000 блокировок, чтобы MS SQL не блокировал таблицу целиком
+    static final int DELETE_BATCH_SIZE = 4000;
+
     private final JdbcTemplate jdbcTemplate;
 
     @Transactional
@@ -25,9 +29,9 @@ public class LogService {
         return jdbcTemplate.update(sql, date);
     }
 
-    @Transactional
+    /** Удаляет порциями, каждая - отдельная транзакция: журнал блокировок не растет, перенос не ждет. */
     public int deleteLogs(LocalDateTime date, List<Integer> excludedEventIds) {
-        StringBuilder sql = new StringBuilder("DELETE FROM EventLogSync WHERE event_date <= ?");
+        StringBuilder sql = new StringBuilder("DELETE TOP (" + DELETE_BATCH_SIZE + ") FROM EventLogSync WHERE event_date <= ?");
         List<Object> params = new ArrayList<>();
         params.add(date);
 
@@ -39,7 +43,13 @@ public class LogService {
             params.addAll(excludedEventIds);
         }
 
-        return jdbcTemplate.update(sql.toString(), params.toArray());
+        int total = 0;
+        int deleted;
+        do {
+            deleted = jdbcTemplate.update(sql.toString(), params.toArray());
+            total += deleted;
+        } while (deleted == DELETE_BATCH_SIZE);
+        return total;
     }
 
     @Transactional
@@ -61,6 +71,9 @@ public class LogService {
             List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
             List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
 
+        page = Math.max(page, 0);
+        size = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+
         StringBuilder whereClause = new StringBuilder(" WHERE 1=1 ");
         List<Object> params = new ArrayList<>();
 
@@ -75,7 +88,7 @@ public class LogService {
                 "FROM EventLogSync els " + getJoins() + whereClause +
                 " ORDER BY els.row_id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
 
-        params.add(page * size);
+        params.add((long) page * size);
         params.add(size);
 
         List<Log> logs = jdbcTemplate.query(dataSql, params.toArray(), new BeanPropertyRowMapper<>(Log.class));
