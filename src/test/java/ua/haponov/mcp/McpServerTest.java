@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -216,7 +217,12 @@ class McpServerTest extends MssqlTestBase {
             "limit | 201                 | от 1 до 200",
             "limit | 0                   | от 1 до 200",
             "guid  | 123                 | ожидается GUID",
-            "usr   | Иванов              | Неизвестный параметр usr"})
+            "usr   | Иванов              | Неизвестный параметр usr",
+            "base  | ' '                 | Не указан параметр base. Доступные базы: shop",
+            "to    | ''                  | Не указан параметр to",
+            "from  | +999999999-12-31T00:00:00 | год должен быть от 1900 до 2999",
+            "to    | +999999999-12-31T00:00:00 | год должен быть от 1900 до 2999",
+            "from  | -999999999-01-01T00:00:00 | год должен быть от 1900 до 2999"})
     void wrongArgumentsAreExplained(String name, String value, String expected) throws Exception {
         Map<String, Object> args = new HashMap<>(Map.of("base", "shop", "from", "2026-03-04", "to", "2026-03-05"));
         args.remove(name);
@@ -226,6 +232,19 @@ class McpServerTest extends MssqlTestBase {
         JsonNode result = call("search_logs", args);
         assertThat(result.at("/result/isError").asBoolean()).isTrue();
         assertThat(text(result)).contains(expected);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "guid", "user", "event", "metadata", "computer", "application", "level"})
+    void emptyFilterIsRefusedAndNullMeansNoFilter(String name) {
+        assertThat(refused("shop", Map.of(name, ""))).contains("Параметр " + name + " пустой");
+        assertThat(refused("shop", Map.of(name, "  "))).contains("Параметр " + name + " пустой");
+
+        Map<String, Object> nothing = new HashMap<>();
+        nothing.put(name, null);
+        JsonNode found = search("office", nothing);
+        assertThat(found.get("returned").asInt()).isEqualTo(3);
+        assertThat(found.get("filters")).isEmpty();
     }
 
     @Test

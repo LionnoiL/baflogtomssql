@@ -41,6 +41,8 @@ public class LogTools {
     static final int MAX_LIMIT = 200;
     static final int MAX_PERIOD_DAYS = 31;
     static final int MAX_TEXT_LENGTH = 500;
+    private static final int MIN_YEAR = 1900;
+    private static final int MAX_YEAR = 2999;
     /** Пул соединений базы - 10: переносу, очистке и странице всегда остается большая часть. */
     static final int MAX_CONCURRENT_PER_BASE = 3;
     private static final int BUSY_WAIT_SECONDS = 2;
@@ -230,7 +232,7 @@ public class LogTools {
     }
 
     private InfoBase base(Map<String, Object> args) {
-        String id = text(args, "base");
+        String id = required(args, "base");
         String known = bases.all().stream().map(b -> b.id() + " (" + b.name() + ")").collect(Collectors.joining(", "));
         if (id == null) {
             throw new ToolException("Не указан параметр base. Доступные базы: " + known + ".");
@@ -240,16 +242,22 @@ public class LogTools {
     }
 
     private static LocalDateTime time(Map<String, Object> args, String name, boolean endOfDay) {
-        String value = text(args, name);
+        String value = required(args, name);
         if (value == null) {
             throw new ToolException("Не указан параметр " + name + ". Период обязателен.");
         }
         try {
+            LocalDateTime time;
             if (value.length() == 10) {
                 LocalDate date = LocalDate.parse(value);
-                return endOfDay ? date.atTime(23, 59, 59, 999_000_000) : date.atStartOfDay();
+                time = endOfDay ? date.atTime(23, 59, 59, 999_000_000) : date.atStartOfDay();
+            } else {
+                time = LocalDateTime.parse(value).truncatedTo(ChronoUnit.MILLIS);
             }
-            return LocalDateTime.parse(value).truncatedTo(ChronoUnit.MILLIS);
+            if (time.getYear() < MIN_YEAR || time.getYear() > MAX_YEAR) {
+                throw new ToolException("Параметр " + name + ": год должен быть от " + MIN_YEAR + " до " + MAX_YEAR + ".");
+            }
+            return time;
         } catch (DateTimeParseException e) {
             throw new ToolException("Параметр " + name + ": ожидается местное время без часового пояса, "
                     + "например 2026-03-04T10:00:00 или 2026-03-04.");
@@ -287,9 +295,19 @@ public class LogTools {
         return match.ids();
     }
 
-    private static String text(Map<String, Object> args, String name) {
+    /** Обязательный параметр или null, если он не указан либо пуст: ответ об этом дает вызывающий код. */
+    private static String required(Map<String, Object> args, String name) {
         Object value = args.get(name);
         return value == null || value.toString().isBlank() ? null : value.toString().trim();
+    }
+
+    /** Отбор или null, если его нет. Пустой отбор - ошибка: иначе поиск молча пошел бы без него. */
+    private static String text(Map<String, Object> args, String name) {
+        String value = required(args, name);
+        if (value == null && args.get(name) != null) {
+            throw new ToolException("Параметр " + name + " пустой. Укажите значение или не передавайте его.");
+        }
+        return value;
     }
 
     /** Ищем буквально: в кодах 1С часто встречаются "_" и "$", а "_" в LIKE означает любой символ. */
