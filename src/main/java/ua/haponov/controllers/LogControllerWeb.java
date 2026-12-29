@@ -7,8 +7,11 @@ import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.InfoBases;
 import ua.haponov.dto.*;
 import ua.haponov.services.DictionaryService;
+import ua.haponov.services.JournalChangeService;
 import ua.haponov.services.LogService;
 
 import java.time.LocalDate;
@@ -25,6 +28,8 @@ public class LogControllerWeb {
 
     private final LogService logService;
     private final DictionaryService dictionaryService;
+    private final InfoBases infoBases;
+    private final JournalChangeService journalChangeService;
 
     @GetMapping
     public String showLogsPage(
@@ -64,6 +69,9 @@ public class LogControllerWeb {
                 page, size, guidSearch, textSearch, from, to, computers,
                 users, sources, events, levels, metadata);
 
+        model.addAttribute("bases", infoBases.all());
+        model.addAttribute("currentBase", BaseContext.current());
+        model.addAttribute("journalChange", journalChangeService.current());
         model.addAttribute("severityLevels", severityLevels);
         model.addAttribute("appSources", appSources);
         model.addAttribute("computerSources", computerSources);
@@ -81,8 +89,8 @@ public class LogControllerWeb {
         model.addAttribute("events", events);
         model.addAttribute("metadata", metadata);
 
-        model.addAttribute("currentPage", page);
-        model.addAttribute("pageSize", size);
+        model.addAttribute("currentPage", logsData.get("page"));
+        model.addAttribute("pageSize", logsData.get("size"));
         model.addAttribute("totalPages", logsData.get("totalPages"));
 
         return "logs";

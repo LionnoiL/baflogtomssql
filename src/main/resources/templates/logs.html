@@ -2,6 +2,9 @@
 <html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
 <head>
     <meta charset="UTF-8">
+    <meta name="base-id" th:content="${currentBase.id}">
+    <meta name="csrf-token" th:content="${_csrf.token}">
+    <meta name="csrf-header" th:content="${_csrf.headerName}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title th:text="#{page.title}">Просмотр логов</title>
     <link rel="icon" type="image/png" th:href="@{/favicon.png}">
@@ -252,6 +255,26 @@
     <div class="header-container">
         <img th:src="@{/logo.png}" alt="Logo" class="header-logo">
         <h1 th:text="#{page.header}">Анализ журнала регистрации</h1>
+        <div class="ms-auto me-3" th:if="${bases.size() > 1}">
+            <select class="form-select form-select-sm" id="baseSelect" th:aria-label="#{base.select}"
+                    onchange="window.location.href = '/logs?base=' + encodeURIComponent(this.value)">
+                <option th:each="base : ${bases}" th:value="${base.id}" th:text="${base.name}"
+                        th:selected="${base.id == currentBase.id}">База</option>
+            </select>
+        </div>
+        <form th:action="@{/logout}" method="post" th:classappend="${bases.size() > 1} ? '' : 'ms-auto'">
+            <button type="submit" class="btn btn-sm btn-outline-secondary" th:text="#{page.logout}">Выйти</button>
+        </form>
+    </div>
+
+    <div class="alert alert-danger mb-2" th:if="${journalChange != null}">
+        <p class="fw-bold mb-1" th:text="#{journal.changed.title}">Перенос остановлен: изменился путь к журналу</p>
+        <div><span th:text="#{journal.changed.previous}">Было:</span> <code th:text="${journalChange.previousPath}"></code></div>
+        <div><span th:text="#{journal.changed.current}">Стало:</span> <code th:text="${journalChange.currentPath}"></code></div>
+        <p class="my-1" th:text="#{journal.changed.help}">Проверьте, что журналы баз не перепутаны.</p>
+        <button type="button" class="btn btn-sm btn-danger" th:data-path="${journalChange.currentPath}"
+                th:data-question="#{journal.changed.question}" th:data-error="#{journal.changed.error}"
+                onclick="confirmJournal(this)" th:text="#{journal.changed.confirm}">Подтвердить новый журнал</button>
     </div>
 
     <ul class="nav nav-tabs" id="myTab" role="tablist">
@@ -288,6 +311,7 @@
                     <h5 th:text="#{sidebar.filters}">Фильтры</h5>
                     <hr>
                     <form th:action="@{/logs}" method="get" id="filterForm">
+                        <input type="hidden" name="base" th:value="${currentBase.id}">
 
                         <div class="d-grid gap-2 mt-4 mb-2">
                             <button type="submit" class="btn btn-primary" th:text="#{sidebar.apply}">Применить</button>
@@ -539,7 +563,8 @@
 
         <div class="tab-pane fade flex-column" id="options" role="tabpanel" aria-labelledby="options-tab">
 
-            <form id="settingsForm">
+            <form id="settingsForm" th:data-success="#{options.cleanup.success}"
+                  th:data-error="#{options.cleanup.error}">
 
                 <div class="p-4 row">
 
@@ -551,11 +576,11 @@
 
                             <div class="col-sm-11">
                                 <div class="btn-group" role="group" aria-label="Language switcher">
-                                    <a th:href="@{/logs(lang='uk')}"
+                                    <a th:href="@{/logs(lang='uk',base=${currentBase.id})}"
                                        class="btn"
                                        th:classappend="${#locale.language == 'uk'} ? 'btn-primary' : 'btn-outline-primary'"
                                        th:text="#{options.lang.uk}">Украинский</a>
-                                    <a th:href="@{/logs(lang='ru')}"
+                                    <a th:href="@{/logs(lang='ru',base=${currentBase.id})}"
                                        class="btn"
                                        th:classappend="${#locale.language == 'ru'} ? 'btn-primary' : 'btn-outline-primary'"
                                        th:text="#{options.lang.ru}">Русский</a>
@@ -774,8 +799,11 @@
                 <h5 class="modal-title" id="confirmSaveModalLabel" th:text="#{options.confirm.title}">Подтверждение</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body" th:text="#{options.confirm.message}">
-                Вы уверены, что хотите сохранить изменения в настройках очистки?
+            <div class="modal-body">
+                <p class="mb-0" th:text="#{options.confirm.message}">
+                    Вы уверены, что хотите сохранить изменения в настройках очистки?
+                </p>
+                <p class="mb-0 mt-2 fw-bold" th:if="${bases.size() > 1}" th:text="${currentBase.name}">База</p>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal"
@@ -796,9 +824,36 @@
 
 <script>
 
+    // База указывается в каждом запросе, поэтому страницы разных баз можно держать открытыми одновременно
+    const BASE_ID = document.querySelector('meta[name="base-id"]').content;
+
+    function withBase(url) {
+        return url + (url.includes('?') ? '&' : '?') + 'base=' + encodeURIComponent(BASE_ID);
+    }
+
+    async function confirmJournal(button) {
+        if (!confirm(button.dataset.question)) return;
+        const response = await postText('/api/journal/confirm', button.dataset.path).catch(() => null);
+        if (response && response.ok) {
+            window.location.reload();
+        } else {
+            alert(button.dataset.error);
+        }
+    }
+
+    function postText(url, body) {
+        const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+        const csrfHeader = document.querySelector('meta[name="csrf-header"]').content;
+        return fetch(withBase(url), {
+            method: 'POST',
+            headers: {'Content-Type': 'text/plain', [csrfHeader]: csrfToken},
+            body: body
+        });
+    }
+
     function clearFilters() {
         const form = document.getElementById('filterForm');
-        window.location.href = form.action;
+        window.location.href = withBase(form.action);
     }
 
     document.getElementById('clearSearchBtn').addEventListener('click', function () {
@@ -887,21 +942,30 @@
                 const tbody = document.getElementById('appLogTableBody');
                 if (!data.recentLogs) return;
 
-                tbody.innerHTML = data.recentLogs.map(log => {
-                    const date = new Date(log.timestamp).toLocaleString();
+                tbody.replaceChildren(...data.recentLogs.map(log => {
                     let badgeClass = 'bg-secondary';
                     if (log.level === 'ERROR') badgeClass = 'bg-danger';
                     else if (log.level === 'WARN') badgeClass = 'bg-warning text-dark';
                     else if (log.level === 'INFO') badgeClass = 'bg-info text-dark';
 
-                    return `
-                            <tr>
-                                <td class="text-muted small">${date}</td>
-                                <td><span class="badge ${badgeClass}">${log.level}</span></td>
-                                <td class="text-break">${log.message}</td>
-                            </tr>
-                        `;
-                }).join('');
+                    // Только textContent: в сообщении может быть разметка из данных журнала
+                    const row = document.createElement('tr');
+
+                    const date = row.insertCell();
+                    date.className = 'text-muted small';
+                    date.textContent = new Date(log.timestamp).toLocaleString();
+
+                    const badge = document.createElement('span');
+                    badge.className = `badge ${badgeClass}`;
+                    badge.textContent = log.level;
+                    row.insertCell().appendChild(badge);
+
+                    const message = row.insertCell();
+                    message.className = 'text-break';
+                    message.textContent = log.message;
+
+                    return row;
+                }));
             })
             .catch(error => console.error('Ошибка загрузки логов приложения:', error));
     }
@@ -910,7 +974,7 @@
     updateAppLogs();
 
     function loadSettings() {
-        fetch('/api/settings')
+        fetch(withBase('/api/settings'))
             .then(response => response.json())
             .then(data => {
                 document.getElementById('cleanupSQLiteEnabled').checked = data.cleanup_sqlite_enabled === 'true';
@@ -929,7 +993,7 @@
             });
 
 
-        fetch('/api/dictionaries/event-names')
+        fetch(withBase('/api/dictionaries/event-names'))
             .then(response => response.json())
             .then(events => {
                 const menu = document.getElementById('eventsDropdownMenu');
@@ -963,29 +1027,44 @@
         saveSettings();
     });
 
-    function saveSettings() {
+    const settingsMessages = {
+        success: document.getElementById('settingsForm').dataset.success,
+        error: document.getElementById('settingsForm').dataset.error
+    };
+
+    async function saveSettings() {
         const selectedWeekends = Array.from(document.querySelectorAll('.weekend-day:checked'))
             .map(cb => cb.value)
             .join(',');
 
-        const settings = [
+        // Выключение удаления сохраняется первым, включение - последним: если другое поле не принято,
+        // удаление выключится, но не включится.
+        const flags = [
             {key: 'cleanup_sqlite_enabled', value: document.getElementById('cleanupSQLiteEnabled').checked.toString()},
-            {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()},
+            {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()}
+        ];
+        const settings = [
+            ...flags.filter(f => f.value === 'false'),
             {key: 'cleanup_days', value: document.getElementById('cleanupDays').value},
             {key: 'cleanup_excluded_event_ids', value: document.getElementById('excludedEventIds').value},
             {key: 'weekend_days', value: selectedWeekends},
             {key: 'night_start_time', value: document.getElementById('nightStartTime').value},
-            {key: 'night_end_time', value: document.getElementById('nightEndTime').value}
+            {key: 'night_end_time', value: document.getElementById('nightEndTime').value},
+            ...flags.filter(f => f.value === 'true')
         ];
 
-        const promises = settings.map(s =>
-            fetch(`/api/settings/${s.key}`, {
-                method: 'POST',
-                headers: {'Content-Type': 'text/plain'},
-                body: s.value
-            })
-        );
-
+        try {
+            for (const s of settings) {
+                const response = await postText(`/api/settings/${s.key}`, s.value);
+                if (!response.ok) {
+                    const body = await response.json().catch(() => ({}));
+                    throw new Error(`${s.key}: ${body.error || 'HTTP ' + response.status}`);
+                }
+            }
+            alert(settingsMessages.success);
+        } catch (error) {
+            alert(settingsMessages.error + error.message);
+        }
     }
 
     function addEventId(id) {
@@ -1030,7 +1109,7 @@
         resultContainer.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"></div></div>';
         filtersContainer.innerHTML = '';
 
-        fetch(`/reports/fragment/${type}`)
+        fetch(withBase(`/reports/fragment/${type}`))
             .then(response => response.text())
             .then(html => {
                 const tempDiv = document.createElement('div');
@@ -1070,7 +1149,7 @@
 
         resultContainer.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"></div></div>';
 
-        fetch(url)
+        fetch(withBase(url))
             .then(response => response.text())
             .then(html => {
                 const tempDiv = document.createElement('div');

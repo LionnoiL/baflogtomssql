@@ -16,13 +16,14 @@ public class SettingsService {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Значение по умолчанию возвращается, только если настройки нет в таблице.
+     * Ошибка чтения БД пробрасывается: по значению по умолчанию нельзя ничего удалять.
+     */
     public String getSetting(String key, String defaultValue) {
-        try {
-            String sql = "SELECT setting_value FROM Settings WHERE setting_key = ?";
-            return jdbcTemplate.queryForObject(sql, String.class, key);
-        } catch (Exception e) {
-            return defaultValue;
-        }
+        List<String> values = jdbcTemplate.queryForList(
+                "SELECT setting_value FROM Settings WHERE setting_key = ?", String.class, key);
+        return values.isEmpty() || values.get(0) == null ? defaultValue : values.get(0);
     }
 
     public Map<String, String> getAllSettings() {
@@ -32,7 +33,11 @@ public class SettingsService {
         ).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
-    public void setSetting(String key, String value) {
+    /**
+     * @throws InvalidSettingException если ключ неизвестен или значение недопустимо
+     */
+    public void setSetting(String key, String rawValue) {
+        String value = SettingsValidator.normalize(key, rawValue);
         String sql = """
                 MERGE INTO Settings AS target
                 USING (SELECT ? AS setting_key, ? AS setting_value) AS source

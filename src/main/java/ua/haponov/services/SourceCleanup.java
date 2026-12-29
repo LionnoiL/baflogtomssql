@@ -1,0 +1,87 @@
+package ua.haponov.services;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Удаление перенесенных строк из файла журнала. Диапазон запоминается в одной транзакции с пачкой
+ * и забывается только после удаления, поэтому неудачная попытка повторяется в следующих циклах.
+ */
+@Slf4j
+class SourceCleanup {
+
+    private record Range(long firstId, long lastId) {
+    }
+
+    private final String sqlitePath;
+    private final Connection conn;
+    /** После неудачи ждем следующего цикла, чтобы занятый файл не тормозил каждую пачку. */
+    private boolean failed;
+
+    SourceCleanup(String sqlitePath, Connection conn) {
+        this.sqlitePath = sqlitePath;
+        this.conn = conn;
+    }
+
+    /** Фиксирует транзакцию вызывающий код - вместе с самими записями. */
+    void schedule(long firstId, long lastId) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement(
+                "INSERT INTO PendingSourceDelete (first_id, last_id) VALUES (?, ?)")) {
+            stmt.setLong(1, firstId);
+            stmt.setLong(2, lastId);
+            stmt.executeUpdate();
+        }
+    }
+
+    void deletePending(long maxTicks) throws SQLException {
+        if (failed) {
+            return;
+        }
+        for (Range range : loadPending()) {
+            int deleted;
+            try {
+                deleted = SourceLog.deleteRange(sqlitePath, range.firstId(), range.lastId(), maxTicks);
+            } catch (SQLException e) {
+                failed = true;
+                log.warn("Failed to clear records in SQLite with ID range [{} - {}], will retry in the next cycle: {}",
+                        range.firstId(), range.lastId(), e.getMessage());
+                return;
+            }
+            log.info("Cleared {} records in SQLite with ID range [{} - {}].",
+                    deleted, range.firstId(), range.lastId());
+            forget(range);
+        }
+    }
+
+    static void discardPending(Connection conn) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("DELETE FROM PendingSourceDelete");
+        }
+    }
+
+    private void forget(Range range) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement("DELETE FROM PendingSourceDelete WHERE first_id = ?")) {
+            stmt.setLong(1, range.firstId());
+            stmt.executeUpdate();
+        }
+        conn.commit();
+    }
+
+    private List<Range> loadPending() throws SQLException {
+        List<Range> ranges = new ArrayList<>();
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT first_id, last_id FROM PendingSourceDelete ORDER BY first_id")) {
+            while (rs.next()) {
+                ranges.add(new Range(rs.getLong(1), rs.getLong(2)));
+            }
+        }
+        return ranges;
+    }
+}

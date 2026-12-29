@@ -12,8 +12,8 @@ OBJECT_ID('Users', 'U') IS NULL
 CREATE TABLE Users
 (
     user_id   INT PRIMARY KEY,
-    user_name NVARCHAR(255) NOT NULL,
-    uuid      VARCHAR(36) UNIQUE NOT NULL
+    user_name NVARCHAR(1000) NOT NULL,
+    uuid      VARCHAR(36) NOT NULL
 ) GO
 
 IF
@@ -21,7 +21,7 @@ OBJECT_ID('Computers', 'U') IS NULL
 CREATE TABLE Computers
 (
     computer_id   INT PRIMARY KEY,
-    computer_name NVARCHAR(255) UNIQUE NOT NULL
+    computer_name NVARCHAR(1000) NOT NULL
 ) GO
 
 IF
@@ -29,7 +29,7 @@ OBJECT_ID('Applications', 'U') IS NULL
 CREATE TABLE Applications
 (
     app_id   INT PRIMARY KEY,
-    app_name NVARCHAR(255) UNIQUE NOT NULL
+    app_name NVARCHAR(1000) NOT NULL
 ) GO
 
 IF
@@ -37,8 +37,8 @@ OBJECT_ID('Metadata', 'U') IS NULL
 CREATE TABLE Metadata
 (
     metadata_id   INT PRIMARY KEY,
-    metadata_name NVARCHAR(255) NOT NULL,
-    uuid          VARCHAR(36) UNIQUE NOT NULL
+    metadata_name NVARCHAR(1000) NOT NULL,
+    uuid          VARCHAR(36) NOT NULL
 ) GO
 
 IF
@@ -46,9 +46,78 @@ OBJECT_ID('EventNames', 'U') IS NULL
 CREATE TABLE EventNames
 (
     event_id         INT PRIMARY KEY,
-    event_code       VARCHAR(255) UNIQUE NOT NULL,
-    event_human_name NVARCHAR(255)
+    event_code       NVARCHAR(1000) NOT NULL,
+    event_human_name NVARCHAR(1000)
 ) GO
+
+-- Базы, созданные прежними версиями: ключ справочника - код из журнала, а uuid и имена в журнале
+-- повторяться могут, поэтому ограничения уникальности на них снимаются
+DECLARE @sql NVARCHAR(MAX) = N''
+SELECT @sql = @sql + N'ALTER TABLE ' + QUOTENAME(OBJECT_NAME(parent_object_id))
+                   + N' DROP CONSTRAINT ' + QUOTENAME(name) + N' '
+FROM sys.key_constraints
+WHERE type = 'UQ'
+  AND parent_object_id IN (OBJECT_ID('Users'), OBJECT_ID('Computers'), OBJECT_ID('Applications'),
+                           OBJECT_ID('Metadata'), OBJECT_ID('EventNames'))
+EXEC (@sql)
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('Users') AND name = 'user_name' AND max_length < 2000)
+    ALTER TABLE Users ALTER COLUMN user_name NVARCHAR(1000) NOT NULL
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('Computers') AND name = 'computer_name' AND max_length < 2000)
+    ALTER TABLE Computers ALTER COLUMN computer_name NVARCHAR(1000) NOT NULL
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('Applications') AND name = 'app_name' AND max_length < 2000)
+    ALTER TABLE Applications ALTER COLUMN app_name NVARCHAR(1000) NOT NULL
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('Metadata') AND name = 'metadata_name' AND max_length < 2000)
+    ALTER TABLE Metadata ALTER COLUMN metadata_name NVARCHAR(1000) NOT NULL
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventNames') AND name = 'event_code' AND max_length < 2000)
+    ALTER TABLE EventNames ALTER COLUMN event_code NVARCHAR(1000) NOT NULL
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventNames') AND name = 'event_human_name' AND max_length < 2000)
+    ALTER TABLE EventNames ALTER COLUMN event_human_name NVARCHAR(1000)
+GO
+
+-- Точка продолжения переноса, всегда одна строка (см. SyncState.java)
+IF OBJECT_ID('SyncState', 'U') IS NULL
+CREATE TABLE SyncState
+(
+    id                 INT PRIMARY KEY CHECK (id = 1),
+    last_source_row_id BIGINT NOT NULL,
+    row_id_offset      BIGINT NOT NULL,
+    last_row_ticks     BIGINT,
+    max_ticks          BIGINT,
+    generation         INT    NOT NULL,
+    source_path        NVARCHAR(1000)
+)
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('SyncState') AND name = 'source_path')
+    ALTER TABLE SyncState ADD source_path NVARCHAR(1000)
+GO
+
+-- Перенесенные строки журнала, которые еще предстоит удалить из файла SQLite (номера rowID журнала)
+IF OBJECT_ID('PendingSourceDelete', 'U') IS NULL
+CREATE TABLE PendingSourceDelete
+(
+    first_id BIGINT PRIMARY KEY,
+    last_id  BIGINT NOT NULL
+)
+GO
 
 IF OBJECT_ID('Settings', 'U') IS NULL
 CREATE TABLE Settings
@@ -72,9 +141,9 @@ CREATE TABLE EventLogSync
     app_id           INT,
     metadata_id      INT,
     severity         INT,
-    comment          NVARCHAR(4000),
-    data_info        NVARCHAR(1000),
-    data             NVARCHAR(4000),
+    comment          NVARCHAR(MAX),
+    data_info        NVARCHAR(MAX),
+    data             NVARCHAR(MAX),
     search_content   NVARCHAR(MAX),
     CONSTRAINT PK_EventLogSync PRIMARY KEY CLUSTERED (row_id),
 
@@ -86,6 +155,23 @@ CREATE TABLE EventLogSync
     CONSTRAINT FK_EventLog_Severity FOREIGN KEY (severity) REFERENCES SeverityLevels (severity_id)
 ) WITH (DATA_COMPRESSION = PAGE)
     GO
+
+-- Базы, созданные прежними версиями: длинные записи журнала не помещались в эти колонки
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventLogSync') AND name = 'comment' AND max_length <> -1)
+    ALTER TABLE EventLogSync ALTER COLUMN comment NVARCHAR(MAX)
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventLogSync') AND name = 'data_info' AND max_length <> -1)
+    ALTER TABLE EventLogSync ALTER COLUMN data_info NVARCHAR(MAX)
+GO
+
+IF EXISTS (SELECT 1 FROM sys.columns
+           WHERE object_id = OBJECT_ID('EventLogSync') AND name = 'data' AND max_length <> -1)
+    ALTER TABLE EventLogSync ALTER COLUMN data NVARCHAR(MAX)
+GO
+
     IF NOT EXISTS
 (
     SELECT

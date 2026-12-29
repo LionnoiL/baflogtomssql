@@ -1,10 +1,14 @@
+# Логины и пароли - без значений по умолчанию: пока они не заданы, сервис не запускается
 app:
+  security:
+    username: ${APP_USERNAME}
+    password: ${APP_PASSWORD}
   sqlite:
-    path: ${SQLITE_PATH}
+    path: ${SQLITE_PATH:} # для одной базы; список баз задается в app.bases, см. README
   mssql:
     url: "jdbc:sqlserver://${MSSQL_HOST:10.10.10.10}:${MSSQL_PORT:1433};databaseName=${MSSQL_DB:Logs1C};encrypt=false;trustServerCertificate=true;sslProtocol=TLSv1;"
-    username: ${MSSQL_USER:sa}
-    password: ${MSSQL_PASS:password}
+    username: ${MSSQL_USER}
+    password: ${MSSQL_PASS}
   migration:
     batch-size: ${BATCH_SIZE:1000}
     interval-ms: ${INTERVAL_MS:60000}
@@ -18,7 +22,13 @@ management:
         include: health,info,metrics
   endpoint:
     health:
-      show-details: always
+      show-details: when-authorized
+      status:
+        # UNKNOWN раньше UP: иначе ping и diskSpace скрывают, что базы еще не проверены
+        order: DOWN, OUT_OF_SERVICE, DEGRADED, UNKNOWN, UP
+  health:
+    db:
+      enabled: false # подключается при каждом запросе; вместо него BasesHealth
 
 spring:
   messages:
@@ -27,16 +37,10 @@ spring:
     fallback-to-system-locale: false
   sql:
     init:
-      mode: always
-      platform: mssql
-      encoding: UTF-8
-      separator: GO
-  datasource:
-    url: ${app.mssql.url}
-    username: ${app.mssql.username}
-    password: ${app.mssql.password}
-    driver-class-name: com.microsoft.sqlserver.jdbc.SQLServerDriver
+      mode: never # схему каждой базы готовит SchemaInitializer
 
 logging:
   level:
     com.microsoft.sqlserver.jdbc.internals.TDS.Channel: ERROR
+  pattern:
+    level: "%5p%replace( [%X{base}]){' \\[\\]', ''}"
