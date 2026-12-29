@@ -7,6 +7,7 @@ import ua.haponov.bases.BasesHealth;
 import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.SetupStore;
 import ua.haponov.config.BuildInfo;
+import ua.haponov.services.JournalFilesCleanup;
 import ua.haponov.services.TransferStatus;
 
 import java.io.IOException;
@@ -32,6 +33,7 @@ public class StatusService {
     private final BasesHealth health;
     private final TransferStatus transfer;
     private final BaseStats stats;
+    private final JournalFilesCleanup journalFiles;
     private final SetupStore store;
     private final MessageSource messages;
 
@@ -84,7 +86,29 @@ public class StatusService {
                 known ? seconds(database.lastRecord()) : null, known ? database.records() : null,
                 known ? database.data() >> 20 : null, known ? database.dataUsed() >> 20 : null,
                 known ? database.log() >> 20 : null, known ? database.logUsed() >> 20 : null,
-                known ? seconds(database.checkedAt()) : null);
+                known ? seconds(database.checkedAt()) : null, journal(base, locale));
+    }
+
+    private StatusReport.Journal journal(InfoBase base, Locale locale) {
+        JournalFilesCleanup.Journal journal = journalFiles.journal(base.id());
+        if (journal == null) {
+            return null;
+        }
+        if (journal.files() == null) {
+            return new StatusReport.Journal(mb(journal.size()), null, null, null, null, List.of(), null);
+        }
+        JournalFilesCleanup.Deleted deleted = journal.lastDeleted();
+        JournalFilesCleanup.Problem problem = journalFiles.problem(base.id());
+        return new StatusReport.Journal(mb(journal.size()), journal.files(), journal.notTransferred(), mb(journal.notTransferredSize()),
+                deleted == null ? null : new StatusReport.DeletedFile(deleted.file(), mb(deleted.size()), deleted.firstDate(),
+                        deleted.lastDate(), deleted.time()),
+                journalFiles.kept(base.id()).stream().map(file -> new StatusReport.KeptFile(file.file(),
+                        text(locale, "status.files.kept." + file.reason()))).toList(),
+                problem == null ? null : text(locale, "status.files.problem." + problem.code(), problem.file()));
+    }
+
+    private static double mb(long bytes) {
+        return Math.round(bytes / 1024.0 / 1024 * 10) / 10.0;
     }
 
     private String error(String code, TransferStatus.Failure failure, Locale locale) {

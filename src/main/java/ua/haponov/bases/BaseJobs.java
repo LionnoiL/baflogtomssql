@@ -9,6 +9,7 @@ import org.springframework.core.NestedExceptionUtils;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 import ua.haponov.services.CleanupService;
+import ua.haponov.services.JournalFilesCleanup;
 import ua.haponov.services.LogMigrationService;
 import ua.haponov.services.TransferStatus;
 import ua.haponov.status.BaseStats;
@@ -50,6 +51,7 @@ public class BaseJobs {
     private final BasesHealth health;
     private final TransferStatus transfer;
     private final BaseStats stats;
+    private final JournalFilesCleanup journalFiles;
     private final ThreadPoolTaskScheduler scheduler;
     private final Map<String, Running> running = new ConcurrentHashMap<>();
 
@@ -117,6 +119,7 @@ public class BaseJobs {
 
     private void migrate(InfoBase base) {
         run(() -> migrationService.runMigration(base.sqlitePath(), base.startDate()), e -> transfer.failed(base.sqlitePath(), e));
+        journalFiles.clean(base);
         BaseStats.Database known = stats.of(base.id()).database();
         if (known != null && known.records() == 0) {
             stats.collect(base); // после первой загрузки не показывать "записей: 0" еще минуту
@@ -131,6 +134,7 @@ public class BaseJobs {
             log.debug("The database is not ready", e);
         }
         stats.collect(base);
+        journalFiles.inspect(base);
     }
 
     private void run(Runnable job, Consumer<Exception> onFailure) {

@@ -15,6 +15,7 @@ import java.util.stream.Collectors;
 final class SettingsValidator {
 
     static final String SKIPPED_EVENTS = "skipped_events";
+    private static final int MIN_JOURNAL_FILES_DAYS = 7;
     private static final int MAX_CLEANUP_DAYS = 36500;
     private static final int MAX_EVENTS = 1000;
     private static final int MAX_EVENT_LENGTH = 1000;
@@ -22,6 +23,8 @@ final class SettingsValidator {
     private static final Map<String, UnaryOperator<String>> RULES = Map.of(
             "cleanup_enabled", SettingsValidator::bool,
             "cleanup_sqlite_enabled", SettingsValidator::bool,
+            SettingsService.JOURNAL_FILES_CLEANUP, SettingsValidator::bool,
+            "journal_files_days", value -> String.valueOf(integer(value, MIN_JOURNAL_FILES_DAYS, MAX_CLEANUP_DAYS)),
             "cleanup_days", value -> String.valueOf(integer(value, 1, MAX_CLEANUP_DAYS)),
             "cleanup_excluded_event_ids", value -> integerList(value, 0, Integer.MAX_VALUE),
             "weekend_days", value -> integerList(value, 1, 7),

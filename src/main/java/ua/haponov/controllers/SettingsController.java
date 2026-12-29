@@ -6,6 +6,8 @@ import org.springframework.web.bind.annotation.*;
 import ua.haponov.dto.Event;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.InvalidSettingException;
+import ua.haponov.bases.BaseContext;
+import ua.haponov.bases.JournalPath;
 import ua.haponov.services.SettingsService;
 
 import java.util.List;
@@ -32,6 +34,10 @@ public class SettingsController {
 
     @PostMapping("/{key}")
     public void updateSetting(@PathVariable String key, @RequestBody(required = false) String value) {
+        if (key.equals(SettingsService.JOURNAL_FILES_CLEANUP) && "true".equals(value == null ? null : value.trim())
+                && !JournalPath.isTextJournal(BaseContext.current().sqlitePath())) {
+            throw new InvalidSettingException("Only files of a text journal can be deleted");
+        }
         settingsService.setSetting(key, value == null ? "" : value);
     }
 

@@ -55,7 +55,7 @@ record TextPosition(String journalId, String file, long offset, long lastStart, 
     void save(Connection conn) throws SQLException {
         delete(conn);
         try (PreparedStatement stmt = conn.prepareStatement("INSERT INTO TextJournalState (id, journal_id, file_name, "
-                + "file_offset, last_start, last_hash, last_date, at_end, resync_date, code_generation) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                + "file_offset, last_start, last_hash, last_date, at_end, resync_date, code_generation, files_known) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)")) {
             stmt.setString(1, journalId);
             stmt.setString(2, file);
             stmt.setLong(3, offset);

@@ -21,6 +21,8 @@ public class SettingsService {
     /** "Служебные: транзакции" в настройках базы и на странице /setup. Отмены (Rollback) переносятся. */
     public static final List<String> TRANSACTION_EVENTS = List.of("_$Transaction$_.Begin", "_$Transaction$_.Commit");
 
+    public static final String JOURNAL_FILES_CLEANUP = "journal_files_cleanup_enabled";
+
     private final JdbcTemplate jdbcTemplate;
 
     /**
@@ -97,6 +99,16 @@ public class SettingsService {
 
     public boolean isCleanupSQLiteEnabled() {
         return Boolean.parseBoolean(getSetting("cleanup_sqlite_enabled", "false"));
+    }
+
+    /** Удалять ли из текстового журнала 1С старые перенесенные файлы. Не связано с удалением записей из .lgd. */
+    public boolean isJournalFilesCleanupEnabled() {
+        return Boolean.parseBoolean(getSetting(JOURNAL_FILES_CLEANUP, "false"));
+    }
+
+    /** Значение проверяется и при чтении: в таблицу его могли записать в обход сервиса. */
+    public int getJournalFilesDays() {
+        return Integer.parseInt(SettingsValidator.normalize("journal_files_days", getSetting("journal_files_days", "90")));
     }
 
     public int getCleanupDays() {

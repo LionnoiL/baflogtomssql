@@ -46,6 +46,7 @@
                         <div class="small text-danger" th:if="${base.reason != null or base.lastError != null}"
                              th:text="${base.reason != null ? base.reason : base.lastError.text}"></div>
                         <div class="small text-muted" th:replace="~{status :: base(${base})}"></div>
+                        <div th:replace="~{status :: files(${base.journal})}"></div>
                     </td>
                     <td class="text-end">
                         <form th:if="${!fromSettings}" th:action="@{/setup/bases/detach}" method="post"

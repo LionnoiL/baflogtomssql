@@ -67,6 +67,7 @@ final class LgpReader implements AutoCloseable {
     /** Позиция в файле, которой соответствует buffer[0]. */
     private long bufferOffset;
     private boolean damaged;
+    private boolean skipped;
     /** До этой позиции в файле целая запись уже искалась. */
     private long searched;
 
@@ -196,7 +197,13 @@ final class LgpReader implements AutoCloseable {
         }
     }
 
+    /** Были ли в прочитанной части испорченные места. */
+    boolean hasSkipped() {
+        return skipped;
+    }
+
     private void skipTo(int next) {
+        skipped = true;
         log.warn("Skipped {} damaged bytes of the journal file '{}' at offset {}.", next - pos, file, bufferOffset + pos);
         pos = next;
     }

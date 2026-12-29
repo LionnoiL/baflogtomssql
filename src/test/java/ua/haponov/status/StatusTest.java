@@ -187,6 +187,43 @@ class StatusTest extends MssqlTestBase {
         assertThat(base().state()).isEqualTo("UP");
     }
 
+    /** Служба с правом только на чтение журнала: удалить нельзя, но на перенос и состояние это не влияет. */
+    @Test
+    void oldJournalFilesAreDeletedWhenRightsAllow() throws Exception {
+        Files.delete(journal.resolve("20261228000000.lgp"));
+        String header = "\uFEFF1CV8LOG(ver 2.0)\r\nid-1\r\n\r\n";
+        Files.writeString(journal.resolve("1Cv8.lgf"), header + "{1,u-1,\"U\",1},\r\n{2,\"PC\",1},\r\n{3,\"1CV8C\",1},\r\n{4,\"_$Data$_.New\",1}");
+        for (String day : List.of("20250101", "20250201", "20250301")) {
+            Files.writeString(journal.resolve(day + "000000.lgp"), header + "{" + day + "100000,N,\r\n{0,0},1,1,1,1,1,I,\"\",0,\r\n{\"U\"},\"\",1,1,0,5,0,\r\n{0}\r\n}");
+        }
+        assertThat(journal.toFile().setWritable(false)).isTrue();
+        try {
+            start("sa", MSSQL.getPassword());
+            awaitState("UP", "UP_TO_DATE");
+            await().atMost(Duration.ofSeconds(10)).until(() -> base().journal() != null);
+            assertThat(base().journal().deletionProblem()).isNull(); // по умолчанию выключено
+            InfoBase info = app.getBean(InfoBases.class).all().get(0);
+            BaseContext.set(info);
+            app.getBean(ua.haponov.services.SettingsService.class).setSetting("journal_files_cleanup_enabled", "true");
+            BaseContext.clear();
+            await().atMost(Duration.ofSeconds(10)).until(() -> base().journal().deletionProblem() != null);
+            assertThat(base().journal().deletionProblem()).contains("нет прав на удаление").doesNotContain(journal.toString());
+            assertThat(base().state()).isEqualTo("UP");
+            assertThat(base().lastError()).isNull();
+
+            assertThat(journal.toFile().setWritable(true)).isTrue();
+            await().atMost(Duration.ofSeconds(10)).until(() -> Files.notExists(journal.resolve("20250101000000.lgp")));
+            // К последнему файлу перенос переходит через 30 секунд, до этого предыдущий считается текущим
+            assertThat(journal.resolve("20250201000000.lgp")).exists();
+            await().atMost(Duration.ofSeconds(10)).until(() -> base().journal().deletionProblem() == null);
+            await().atMost(Duration.ofSeconds(10)).until(() -> base().journal().lastDeleted() != null);
+            assertThat(base().journal().lastDeleted().file()).isEqualTo("20250101000000.lgp");
+            assertThat(base().journal().files()).isEqualTo(2);
+        } finally {
+            journal.toFile().setWritable(true);
+        }
+    }
+
     @Test
     void localServerIsRecognizedByAddressAndName() {
         assertThat(BaseStats.isLocal("127.0.0.1", "127.0.0.1", "SRV", "srv")).isTrue();

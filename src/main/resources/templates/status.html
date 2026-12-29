@@ -5,6 +5,15 @@
 <span class="small text-muted" th:fragment="base(base)"><span
         th:text="${#messages.msg('status.transfer.' + base.transfer)}"></span><span th:if="${base.lastRecord != null}"
         th:text="|; #{status.last-record(${#temporals.format(base.lastRecord, 'dd.MM.yyyy HH:mm:ss')})}|"></span><span th:if="${base.records != null}"
-        th:text="|; #{status.records(${#numbers.formatInteger(base.records, 1, 'WHITESPACE')}, ${#strings.toString(base.dataMb)}, ${#strings.toString(base.transactionLogMb)})}|"></span></span>
+        th:text="|; #{status.records(${#numbers.formatInteger(base.records, 1, 'WHITESPACE')}, ${#strings.toString(base.dataMb)}, ${#strings.toString(base.transactionLogMb)})}|"></span><span th:if="${base.journal != null}"
+        th:text="|; ${base.journal.files == null ? #messages.msg('status.files.sqlite', #strings.toString(base.journal.sizeMb)) : #messages.msg('status.files', #strings.toString(base.journal.sizeMb), base.journal.files)}|"></span></span>
+<!-- Удаление файлов журнала 1С -->
+<div class="small text-muted" th:fragment="files(journal)" th:if="${journal != null}">
+    <div class="text-danger" th:if="${journal.deletionProblem != null}" th:text="${journal.deletionProblem}"></div>
+    <div th:if="${journal.notTransferredFiles != null and journal.notTransferredFiles > 0}"
+         th:text="#{status.files.not-transferred(${journal.notTransferredFiles}, ${#strings.toString(journal.notTransferredMb)})}"></div>
+    <div th:if="${journal.lastDeleted != null}" th:text="#{status.files.deleted(${journal.lastDeleted.file}, ${#strings.toString(journal.lastDeleted.sizeMb)}, ${#temporals.format(journal.lastDeleted.time, 'dd.MM.yyyy HH:mm')})}"></div>
+    <div th:each="file : ${journal.keptFiles}" th:text="#{status.files.kept(${file.file}, ${file.reason})}"></div>
+</div>
 </body>
 </html>

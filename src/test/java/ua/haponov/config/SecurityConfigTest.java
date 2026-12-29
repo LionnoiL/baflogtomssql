@@ -124,6 +124,7 @@ class SecurityConfigTest extends MssqlTestBase {
     @CsvSource({
             "unknown_key, 1", "cleanup_days, 0", "cleanup_days, -1", "cleanup_days, abc", "cleanup_days, ''",
             "cleanup_enabled, yes", "cleanup_excluded_event_ids, '1,x'", "cleanup_excluded_event_ids, '1,,2'",
+            "journal_files_days, 6", "journal_files_days, ''", "journal_files_cleanup_enabled, 1", "journal_files_cleanup_enabled, true",
             "weekend_days, 8", "night_start_time, 25:00", "night_end_time, abc", "skipped_events, 'a\"b'"
     })
     void invalidSettingsAreRejected(String key, String value) throws Exception {
@@ -133,7 +134,7 @@ class SecurityConfigTest extends MssqlTestBase {
 
     @ParameterizedTest
     @CsvSource({
-            "cleanup_days, 1", "cleanup_enabled, true", "cleanup_sqlite_enabled, false",
+            "journal_files_days, 7", "journal_files_cleanup_enabled, false", "cleanup_days, 1", "cleanup_enabled, true", "cleanup_sqlite_enabled, false",
             "cleanup_excluded_event_ids, ''", "weekend_days, '6,7'", "night_start_time, 23:00:00", "night_end_time, ''",
             "skipped_events, '_$Transaction$_.Begin\nОбмен, загрузка'", "skipped_events, ''"
     })

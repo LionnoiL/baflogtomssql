@@ -23,7 +23,25 @@ public record StatusReport(Service service, List<Base> bases, List<Disk> disks, 
      */
     public record Base(String id, String name, String state, String reason, String journalFormat, String transfer,
                        LocalDateTime lastSuccessfulCycle, Error lastError, LocalDateTime lastRecord, Long records,
-                       Long dataMb, Long dataUsedMb, Long transactionLogMb, Long transactionLogUsedMb, LocalDateTime checkedAt) {
+                       Long dataMb, Long dataUsedMb, Long transactionLogMb, Long transactionLogUsedMb, LocalDateTime checkedAt,
+                       Journal journal) {
+    }
+
+    /**
+     * Журнал самой 1С. Число файлов и сведения об удалении есть только у текстового.
+     *
+     * @param notTransferredFiles файлы до места, где остановился перенос, прочитанные не целиком: сервис их не удаляет
+     * @param keptFiles           файлы старше срока хранения, которые сервис оставил, и почему
+     * @param deletionProblem     почему не удалось последнее удаление, иначе null
+     */
+    public record Journal(double sizeMb, Integer files, Integer notTransferredFiles, Double notTransferredMb,
+                          DeletedFile lastDeleted, List<KeptFile> keptFiles, String deletionProblem) {
+    }
+
+    public record DeletedFile(String file, double sizeMb, LocalDateTime firstRecord, LocalDateTime lastRecord, LocalDateTime time) {
+    }
+
+    public record KeptFile(String file, String reason) {
     }
 
     /** @param failedCycles сколько циклов не удалось подряд */

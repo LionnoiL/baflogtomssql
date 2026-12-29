@@ -609,6 +609,23 @@
                                 <div class="form-text" th:if="${textJournal}" th:text="#{options.cleanup.textJournal}"></div>
                             </div>
 
+                            <h4 th:text="#{options.files.header}">Файлы журнала 1С</h4>
+                            <div class="mb-3">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="journalFilesEnabled" th:disabled="${!textJournal}"
+                                           th:data-question="#{options.files.question('{0}')}">
+                                    <label class="form-check-label" for="journalFilesEnabled" th:text="#{options.files.enabled}"></label>
+                                    <div class="form-text" th:if="${!textJournal}" th:text="#{options.files.sqlite}"></div>
+                                </div>
+                                <th:block th:if="${textJournal}">
+                                    <label for="journalFilesDays" class="form-label mt-2" th:text="#{options.files.days}"></label>
+                                    <input type="number" class="form-control" id="journalFilesDays" min="7" max="36500">
+                                    <div class="alert alert-warning py-2 mt-2 mb-1" th:text="#{options.files.warning}"></div>
+                                    <div class="form-text" th:text="#{options.files.help}"></div>
+                                    <div class="mt-2" th:replace="~{status :: files(${status.bases[0].journal})}"></div>
+                                </th:block>
+                            </div>
+
 
                             <h4 th:text="#{options.cleanup.header}">Очистка базы данных</h4>
 
@@ -1017,6 +1034,12 @@
             .then(data => {
                 const deleteFromJournal = document.getElementById('cleanupSQLiteEnabled');
                 deleteFromJournal.checked = !deleteFromJournal.disabled && data.cleanup_sqlite_enabled === 'true';
+                const deleteFiles = document.getElementById('journalFilesEnabled');
+                if (!deleteFiles.disabled) {
+                    deleteFiles.checked = data.journal_files_cleanup_enabled === 'true';
+                    deleteFiles.dataset.saved = deleteFiles.checked;
+                    document.getElementById('journalFilesDays').value = data.journal_files_days || '90';
+                }
                 document.getElementById('cleanupEnabled').checked = data.cleanup_enabled === 'true';
                 document.getElementById('cleanupDays').value = data.cleanup_days || '365';
                 document.getElementById('excludedEventIds').value = data.cleanup_excluded_event_ids || '';
@@ -1112,13 +1135,21 @@
         // Выключение удаления сохраняется первым, включение - последним: если другое поле не принято,
         // удаление выключится, но не включится.
         const deleteFromJournal = document.getElementById('cleanupSQLiteEnabled');
+        const deleteFiles = document.getElementById('journalFilesEnabled');
+        const filesDays = document.getElementById('journalFilesDays');
+        if (deleteFiles.checked && deleteFiles.dataset.saved !== 'true'
+                && !confirm(deleteFiles.dataset.question.replace('{0}', filesDays.value))) {
+            return;
+        }
         const flags = [
+            ...(deleteFiles.disabled ? [] : [{key: 'journal_files_cleanup_enabled', value: deleteFiles.checked.toString()}]),
             // Для текстового журнала настройка неприменима и остается как была
             ...(deleteFromJournal.disabled ? [] : [{key: 'cleanup_sqlite_enabled', value: deleteFromJournal.checked.toString()}]),
             {key: 'cleanup_enabled', value: document.getElementById('cleanupEnabled').checked.toString()}
         ];
         const settings = [
             ...flags.filter(f => f.value === 'false'),
+            ...(deleteFiles.disabled ? [] : [{key: 'journal_files_days', value: filesDays.value}]),
             {key: 'cleanup_days', value: document.getElementById('cleanupDays').value},
             {key: 'cleanup_excluded_event_ids', value: document.getElementById('excludedEventIds').value},
             {key: 'weekend_days', value: selectedWeekends},
@@ -1136,6 +1167,7 @@
                     throw new Error(`${s.key}: ${body.error || 'HTTP ' + response.status}`);
                 }
             }
+            deleteFiles.dataset.saved = deleteFiles.checked;
             alert(settingsMessages.success);
         } catch (error) {
             alert(settingsMessages.error + error.message);

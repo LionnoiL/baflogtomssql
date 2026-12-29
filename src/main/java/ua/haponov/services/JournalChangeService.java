@@ -48,6 +48,9 @@ public class JournalChangeService {
             return false;
         }
         jdbcTemplate.update("UPDATE SyncState SET source_path = ? WHERE id = 1", path);
+        // В другой папке под теми же именами могут быть другие файлы
+        jdbcTemplate.update("DELETE FROM JournalFiles WHERE deleted_at IS NULL");
+        jdbcTemplate.update("UPDATE TextJournalState SET files_known = 1");
         log.warn("New journal path is confirmed by the user: '{}' instead of '{}'.", path, change.previousPath());
         resolved();
         return true;

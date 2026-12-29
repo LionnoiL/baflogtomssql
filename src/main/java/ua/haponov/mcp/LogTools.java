@@ -78,7 +78,8 @@ public class LogTools {
 
     record SettingsDto(String base, boolean cleanupEnabled, int keepDays, List<EventDto> excludedEvents,
                        List<EventDto> skippedEvents,
-                       String journalFormat, Boolean deleteFromJournalAfterTransfer, List<String> weekendDays,
+                       String journalFormat, Boolean deleteFromJournalAfterTransfer,
+                       Boolean journalFilesCleanupEnabled, Integer journalFilesKeepDays, List<String> weekendDays,
                        String nightStart, String nightEnd) {
     }
 
@@ -130,7 +131,10 @@ public class LogTools {
                 после запуска еще не закончился. lastRecord - время самой новой перенесенной записи журнала; \
                 lastSuccessfulCycle - когда перенос последний раз отработал без ошибок, null - после запуска еще ни разу; \
                 lastError пропадает после успешного цикла. records и размеры собираются раз в минуту, checkedAt - когда. \
-                dataMb и transactionLogMb - размер файлов, ...UsedMb - занято внутри них. Каждый диск указан один раз, \
+                dataMb и transactionLogMb - размер файлов, ...UsedMb - занято внутри них. \
+                journal - журнал самой 1С: размер, число файлов, notTransferredFiles - старые файлы, которые сервис не переносил \
+                или прочитал не целиком (их он не удаляет), lastDeleted - последний удаленный сервисом файл, keptFiles - файлы \
+                старше срока, которые он оставил, deletionProblem - почему удалить не удалось; на перенос это не влияет. Каждый диск указан один раз, \
                 usedFor - для чего он нужен, unknownDisks - где место узнать не удалось и почему, warnings - мало места.""",
                 statusParameters(), List.of());
     }
@@ -156,7 +160,9 @@ public class LogTools {
                 записей в базе еще не было. \
                 deleteFromJournalAfterTransfer - удаляются ли записи из журнала самой 1С после переноса, \
                 от остальных настроек очистки не зависит; null - неприменимо: из текстового журнала (journalFormat = text) \
-                удалять записи нельзя. weekendDays, nightStart, nightEnd - выходные и ночное время \
+                отдельные записи удалить нельзя, только старые файлы целиком. journalFilesCleanupEnabled - удаляет ли сервис \
+                из текстового журнала 1С файлы, целиком перенесенные в MS SQL, journalFilesKeepDays - сколько дней он их \
+                хранит; для journalFormat = sqlite - null. weekendDays, nightStart, nightEnd - выходные и ночное время \
                 для отчета о подозрительных действиях, null - ночное время не проверяется.""",
                 settingsParameters(), List.of("base"));
     }
@@ -195,7 +201,8 @@ public class LogTools {
         boolean night = !nightStart.isEmpty() && !nightEnd.isEmpty(); // так же решает отчет
         boolean text = JournalPath.isTextJournal(base.sqlitePath());
         return new SettingsDto(base.id(), settingsService.isCleanupEnabled(), settingsService.getCleanupDays(), excluded, skipped,
-                text ? "text" : "sqlite", text ? null : settingsService.isCleanupSQLiteEnabled(), weekend, night ? nightStart : null, night ? nightEnd : null);
+                text ? "text" : "sqlite", text ? null : settingsService.isCleanupSQLiteEnabled(),
+                text ? settingsService.isJournalFilesCleanupEnabled() : null, text ? settingsService.getJournalFilesDays() : null, weekend, night ? nightStart : null, night ? nightEnd : null);
     }
 
     private static Map<String, Object> searchParameters() {

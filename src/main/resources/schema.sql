@@ -131,6 +131,26 @@ IF COL_LENGTH('TextJournalState', 'code_generation') IS NULL
     ALTER TABLE TextJournalState ADD code_generation INT
 GO
 
+-- NULL - позицию сохранила версия без таблицы JournalFiles (см. JournalFiles.java)
+IF COL_LENGTH('TextJournalState', 'files_known') IS NULL
+    ALTER TABLE TextJournalState ADD files_known BIT
+GO
+
+-- Файлы .lgp текстового журнала: какие прочитаны от начала до конца и какие удалены (см. JournalFiles.java)
+IF OBJECT_ID('JournalFiles', 'U') IS NULL
+CREATE TABLE JournalFiles
+(
+    file_name      NVARCHAR(100) PRIMARY KEY,
+    journal_id     NVARCHAR(100) NOT NULL,
+    read_size      BIGINT,
+    delete_started DATETIME2(0),
+    deleted_at     DATETIME2(0),
+    index_left     BIT NOT NULL DEFAULT 0,
+    first_date     DATETIME2(0),
+    last_date      DATETIME2(0)
+)
+GO
+
 -- Перенесенные строки журнала, которые еще предстоит удалить из файла SQLite (номера rowID журнала)
 IF OBJECT_ID('PendingSourceDelete', 'U') IS NULL
 CREATE TABLE PendingSourceDelete

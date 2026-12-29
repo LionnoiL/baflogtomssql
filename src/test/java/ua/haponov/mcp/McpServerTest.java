@@ -316,7 +316,8 @@ class McpServerTest extends MssqlTestBase {
     void settingsAreShownForTheGivenBase() throws Exception {
         assertThat(settings("office")).isEqualTo(json.readTree("""
                 {"base": "office", "cleanupEnabled": false, "keepDays": 365, "excludedEvents": [], "skippedEvents": [],
-                 "journalFormat": "text", "deleteFromJournalAfterTransfer": null, "weekendDays": [],
+                 "journalFormat": "text", "deleteFromJournalAfterTransfer": null,
+                 "journalFilesCleanupEnabled": false, "journalFilesKeepDays": 90, "weekendDays": [],
                  "nightStart": "23:00:00", "nightEnd": "06:00:00"}"""));
 
         database("McpShop").update("""
@@ -331,7 +332,8 @@ class McpServerTest extends MssqlTestBase {
                  "skippedEvents": [{"id": 1, "name": "Сеанс. Начало", "code": "_$Session$_.Start"},
                                    {"id": null, "name": "Транзакция. Начало", "code": "_$Transaction$_.Begin"},
                                    {"id": null, "name": null, "code": "Обмен, загрузка"}],
-                 "journalFormat": "sqlite", "deleteFromJournalAfterTransfer": true, "weekendDays": ["суббота", "воскресенье"],
+                 "journalFormat": "sqlite", "deleteFromJournalAfterTransfer": true,
+                 "journalFilesCleanupEnabled": null, "journalFilesKeepDays": null, "weekendDays": ["суббота", "воскресенье"],
                  "nightStart": null, "nightEnd": null}"""));
         assertThat(settings("office").get("keepDays").asInt()).isEqualTo(365);
     }
