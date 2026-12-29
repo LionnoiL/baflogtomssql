@@ -672,7 +672,7 @@
                                     <option value="" th:text="#{options.cleanup.select_events}">Выбрать...</option>
                                 </select>
                                 <button type="button" class="btn btn-sm btn-outline-secondary"
-                                        onclick="addSkippedEvents(['_$Transaction$_.Begin', '_$Transaction$_.Commit'])"
+                                        th:data-events="${transactionEvents}" onclick="addSkippedEvents(this.dataset.events.split(' '))"
                                         th:text="#{options.skip.transactions}">Служебные: транзакции</button>
                             </div>
                             <div class="alert alert-warning py-2 mt-2 mb-0 d-none" data-skip-warning="_$Session$_."

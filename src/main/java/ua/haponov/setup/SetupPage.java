@@ -7,6 +7,7 @@ import ua.haponov.bases.BasesHealth;
 import ua.haponov.bases.InfoBases;
 import ua.haponov.bases.SetupStore;
 import ua.haponov.services.DictionaryService;
+import ua.haponov.services.SettingsService;
 
 import java.util.List;
 
@@ -54,7 +55,7 @@ public class SetupPage {
         model.addAttribute("detached", state.detached());
         model.addAttribute("pending", state.pending() == null ? null : state.pending().base());
         model.addAttribute("events", DictionaryService.standardEvents().stream()
-                .filter(event -> !SetupService.isTransaction(event.getCode())).toList());
+                .filter(event -> !SettingsService.TRANSACTION_EVENTS.contains(event.getCode())).toList());
         if (connected && state.pending() == null) {
             ClusterBases.Result found = cluster.find();
             model.addAttribute("found", found.bases().stream().map(this::describe).toList());

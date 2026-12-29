@@ -22,8 +22,10 @@ class ClusterBasesTest {
     void onlyBasesAreTaken() throws Exception {
         String text = "\uFEFF{0,\r\n{" + CLUSTER + ",\"Локальный кластер\",1541,\"srv\",0},\r\n{3,\r\n"
                 + "{" + A + ",\"База \"\"Главная\"\"\",\"описание {" + CLUSTER + ",\"\"x\"\",\"\"\",\"MSSQLServer\",\"db\"},\r\n"
-                + "{новый вид записи},{},{" + B + "},\r\n"
+                + "{33333333-2222-3333-4444-555555555555,\"Менеджер кластера\",\"\",\"srv\"},{новый вид записи},{},{" + B + "},\r\n"
                 + "{" + B + ",\"Folder only\",7}\r\n}}";
+        assertThat(ClusterBases.parse(text, dir)).isEmpty();
+        Files.createDirectory(dir.resolve(A));
         assertThat(ClusterBases.parse(text, dir)).extracting(ClusterBases.ClusterBase::name).containsExactly("База \"Главная\"");
         Files.createDirectory(dir.resolve(B));
         assertThat(ClusterBases.parse(text, dir)).extracting(ClusterBases.ClusterBase::name)
@@ -35,7 +37,7 @@ class ClusterBasesTest {
     @Test
     void unreadableClusterDoesNotHideOthers() throws Exception {
         Files.createDirectories(dir.resolve("reg_1541"));
-        Files.createDirectories(dir.resolve("reg_1641"));
+        Files.createDirectories(dir.resolve("reg_1641").resolve(A));
         Files.writeString(dir.resolve("reg_1641/1CV8Clst.lst"), "{{" + A + ",\"Shop\",\"\"}}");
         ClusterBases.Result result = new ClusterBases(dir.toString()).find();
         assertThat(result.bases()).extracting(ClusterBases.ClusterBase::name).containsExactly("Shop");

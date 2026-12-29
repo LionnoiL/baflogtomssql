@@ -26,9 +26,9 @@ public class ClusterBases {
 
     private static final String CLUSTER_FILE = "1CV8Clst.lst";
     private static final long MAX_FILE_SIZE = 64L * 1024 * 1024;
-    /** Начало записи: идентификатор, имя и первый символ следующего поля. */
+    /** Начало записи: идентификатор и имя. */
     private static final Pattern RECORD = Pattern.compile(
-            "\\{\\s*([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\\s*,\\s*\"((?:[^\"]|\"\")*+)\"\\s*,\\s*(.)", Pattern.DOTALL);
+            "\\{\\s*([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\\s*,\\s*\"((?:[^\"]|\"\")*+)\"\\s*,");
 
     public record ClusterBase(String uuid, String name, String journal) {
     }
@@ -80,8 +80,8 @@ public class ClusterBases {
                 quoted = !quoted;
             } else if (c == '{' && !quoted && record.region(i, text.length()).lookingAt()) {
                 Path folder = cluster.resolve(record.group(1));
-                // Так же начинаются записи о самом кластере и его серверах, но дальше в них число, а папки базы нет
-                if (record.group(3).equals("\"") || Files.isDirectory(folder)) {
+                // Так же начинаются записи о самом кластере, его серверах и менеджере, но папка есть только у базы
+                if (Files.isDirectory(folder)) {
                     bases.add(new ClusterBase(record.group(1), record.group(2).replace("\"\"", "\""),
                             folder.resolve("1Cv8Log").toString()));
                 }

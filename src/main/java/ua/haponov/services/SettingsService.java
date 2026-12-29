@@ -18,6 +18,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class SettingsService {
 
+    /** "Служебные: транзакции" в настройках базы и на странице /setup. Отмены (Rollback) переносятся. */
+    public static final List<String> TRANSACTION_EVENTS = List.of("_$Transaction$_.Begin", "_$Transaction$_.Commit");
+
     private final JdbcTemplate jdbcTemplate;
 
     /**

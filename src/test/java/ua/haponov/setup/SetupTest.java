@@ -46,7 +46,7 @@ class SetupTest extends MssqlTestBase {
     private static final String JOURNAL = Path.of("src/test/resources/journal/p18").toAbsolutePath().toString();
     private static final String LGD = Path.of("src/test/resources/journal/lgd/1Cv8.lgd").toAbsolutePath().toString();
     private static final int ALL = 61;
-    private static final int TRANSACTIONS = 12;
+    private static final int TRANSACTIONS = 11; // Begin и Commit; отмена (Rollback) переносится
 
     @TempDir
     private Path dir;
@@ -111,8 +111,11 @@ class SetupTest extends MssqlTestBase {
         assertThat(added.statusCode()).isEqualTo(200);
         assertThat(added.body()).contains("Моя база");
         awaitRecords(database, ALL - TRANSACTIONS);
-        assertThat(database(database).queryForObject("SELECT COUNT(*) FROM EventLogSync l JOIN EventNames e ON e.event_id = l.event_id "
-                + "WHERE e.event_code LIKE '%Transaction%'", Integer.class)).isZero();
+        assertThat(database(database).queryForList("SELECT e.event_code FROM EventLogSync l JOIN EventNames e ON e.event_id = l.event_id "
+                + "WHERE e.event_code LIKE '%Transaction%'", String.class)).containsExactly("_$Transaction$_.Rollback");
+        assertThat(database(database).queryForObject("SELECT setting_value FROM Settings WHERE setting_key = 'skipped_events'", String.class))
+                .isEqualTo("_$Transaction$_.Begin\n_$Transaction$_.Commit");
+        assertThat(get("/logs?base=my").body()).contains("data-events=\"_$Transaction$_.Begin _$Transaction$_.Commit\"");
         assertThat(server.queryForMap("SELECT recovery_model_desc AS recovery, is_auto_update_stats_async_on AS async, "
                 + "SUSER_SNAME(owner_sid) AS owner FROM sys.databases WHERE name = ?", database))
                 .containsEntry("recovery", "SIMPLE").containsEntry("async", true).containsEntry("owner", login);
@@ -340,14 +343,16 @@ class SetupTest extends MssqlTestBase {
         Path cluster = Files.createDirectories(dir.resolve("srvinfo/reg_1541"));
         String uuid = "11111111-2222-3333-4444-555555555555";
         copy(Path.of(JOURNAL), Files.createDirectories(cluster.resolve(uuid).resolve("1Cv8Log")));
+        Files.createDirectory(cluster.resolve("22222222-2222-3333-4444-555555555555"));
         Files.writeString(cluster.resolve("1CV8Clst.lst"), "\uFEFF{0,{aaaaaaaa-2222-3333-4444-555555555555,\"Кластер\",1541,\"host\"},\n{2,\n{"
                 + uuid + ",\"Торгівля\",\"\",\"MSSQLServer\",\"dbhost\",\"dbname\",\"dbuser\",\"DB-SECRET\"},\n"
-                + "{22222222-2222-3333-4444-555555555555,\"Без журналу\",\"\",\"MSSQLServer\",\"dbhost\",\"x\",\"dbuser\",\"DB-SECRET\"}}}");
+                + "{22222222-2222-3333-4444-555555555555,\"Без журналу\",\"\",\"MSSQLServer\",\"dbhost\",\"x\",\"dbuser\",\"DB-SECRET\"},\n"
+                + "{33333333-2222-3333-4444-555555555555,\"Менеджер\",\"\",\"host\"}}}");
         start("--app.onec.srvinfo=" + dir.resolve("srvinfo"));
         connect(login);
         String page = get("/setup").body();
         assertThat(page).contains("Торгівля", "lgf/lgp", "Без журналу", "Журнал реєстрації не знайдено")
-                .doesNotContain("Кластер", "dbhost", "dbuser", "DB-SECRET");
+                .doesNotContain("Кластер", "Менеджер", "dbhost", "dbuser", "DB-SECRET");
         String chosen = get("/setup?name=" + encode("Торгівля") + "&journal=" + encode(cluster.resolve(uuid).resolve("1Cv8Log").toString())).body();
         assertThat(chosen).contains("value=\"torhivlia\"", "value=\"Logs_torhivlia\"");
         assertThat(output.getAll()).doesNotContain("dbhost", "dbuser", "DB-SECRET");
@@ -460,7 +465,7 @@ class SetupTest extends MssqlTestBase {
 
     private static String pendingJson(String database) {
         return ",\"pending\":{\"base\":{\"id\":\"b\",\"name\":\"Б\",\"journal\":\"" + JOURNAL + "\",\"database\":\"" + database
-                + "\"},\"options\":{\"skippedEvents\":[\"_$Transaction$_.Begin\",\"_$Transaction$_.Commit\",\"_$Transaction$_.Rollback\"]},"
+                + "\"},\"options\":{\"skippedEvents\":[\"_$Transaction$_.Begin\",\"_$Transaction$_.Commit\"]},"
                 + "\"created\":true}";
     }
 

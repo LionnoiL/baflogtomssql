@@ -18,8 +18,6 @@ import ua.haponov.bases.SetupStore.Base;
 import ua.haponov.bases.SetupStore.Options;
 import ua.haponov.bases.SetupStore.Pending;
 import ua.haponov.bases.SetupStore.State;
-import ua.haponov.dto.Event;
-import ua.haponov.services.DictionaryService;
 import ua.haponov.services.InvalidSettingException;
 import ua.haponov.services.SettingsService;
 
@@ -303,7 +301,7 @@ public class SetupService {
     private static Options options(BaseForm form) {
         try {
             String skipped = SettingsService.check("skipped_events", form.skipped().stream()
-                    .flatMap(code -> code.equals(TRANSACTIONS) ? transactionEvents() : Stream.of(code))
+                    .flatMap(code -> code.equals(TRANSACTIONS) ? SettingsService.TRANSACTION_EVENTS.stream() : Stream.of(code))
                     .collect(Collectors.joining("\n")));
             Integer days = form.keepDays().isEmpty() ? null
                     : Integer.valueOf(SettingsService.check("cleanup_days", form.keepDays()));
@@ -311,14 +309,6 @@ public class SetupService {
         } catch (InvalidSettingException e) {
             throw new SetupException("keep-days");
         }
-    }
-
-    private static Stream<String> transactionEvents() {
-        return DictionaryService.standardEvents().stream().map(Event::getCode).filter(SetupService::isTransaction);
-    }
-
-    static boolean isTransaction(String eventCode) {
-        return eventCode.startsWith("_$Transaction$_.");
     }
 
     /** Журнал уже переносится в одну из баз. */

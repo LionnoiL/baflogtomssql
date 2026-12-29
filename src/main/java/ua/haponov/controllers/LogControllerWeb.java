@@ -14,6 +14,7 @@ import ua.haponov.dto.*;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.JournalChangeService;
 import ua.haponov.services.LogService;
+import ua.haponov.services.SettingsService;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -73,6 +74,7 @@ public class LogControllerWeb {
         model.addAttribute("bases", infoBases.all());
         model.addAttribute("currentBase", BaseContext.current());
         model.addAttribute("textJournal", JournalPath.isTextJournal(BaseContext.current().sqlitePath()));
+        model.addAttribute("transactionEvents", String.join(" ", SettingsService.TRANSACTION_EVENTS));
         model.addAttribute("journalChange", journalChangeService.current());
         model.addAttribute("severityLevels", severityLevels);
         model.addAttribute("appSources", appSources);
