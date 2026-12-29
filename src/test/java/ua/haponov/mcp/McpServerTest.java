@@ -95,7 +95,7 @@ class McpServerTest extends MssqlTestBase {
                 .statusCode()).isEqualTo(202);
 
         JsonNode tools = rpc("tools/list", Map.of()).at("/result/tools");
-        assertThat(tools.findValuesAsText("name")).containsExactlyInAnyOrder("list_bases", "search_logs");
+        assertThat(tools.findValuesAsText("name")).containsExactlyInAnyOrder("list_bases", "search_logs", "get_settings");
         for (JsonNode tool : tools) {
             assertThat(tool.at("/annotations/readOnlyHint").asBoolean()).isTrue();
             if (tool.get("name").asText().equals("search_logs")) {
@@ -293,6 +293,43 @@ class McpServerTest extends MssqlTestBase {
         assertThat(search("shop", Map.of()).get("returned").asInt()).isEqualTo(50);
     }
 
+    @Test
+    void settingsAreShownForTheGivenBase() throws Exception {
+        assertThat(settings("office")).isEqualTo(json.readTree("""
+                {"base": "office", "cleanupEnabled": false, "keepDays": 365, "excludedEvents": [],
+                 "deleteFromJournalAfterTransfer": false, "weekendDays": [],
+                 "nightStart": "23:00:00", "nightEnd": "06:00:00"}"""));
+
+        database("McpShop").update("""
+                INSERT INTO Settings (setting_key, setting_value) VALUES ('cleanup_enabled', 'true'), ('cleanup_days', '90'),
+                    ('cleanup_excluded_event_ids', '1,77'), ('cleanup_sqlite_enabled', 'true'), ('weekend_days', '6,7'),
+                    ('night_start_time', '')""");
+        assertThat(settings("shop")).isEqualTo(json.readTree("""
+                {"base": "shop", "cleanupEnabled": true, "keepDays": 90,
+                 "excludedEvents": [{"id": 1, "name": "Сеанс. Начало", "code": "_$Session$_.Start"},
+                                    {"id": 77, "name": null, "code": null}],
+                 "deleteFromJournalAfterTransfer": true, "weekendDays": ["суббота", "воскресенье"],
+                 "nightStart": null, "nightEnd": null}"""));
+        assertThat(settings("office").get("keepDays").asInt()).isEqualTo(365);
+    }
+
+    @Test
+    void settingsCannotBeChangedAndWrongCallsAreExplained() throws Exception {
+        for (Map<String, Object> args : List.<Map<String, Object>>of(Map.of("base", "shop", "cleanup_days", "1"),
+                Map.of(), Map.of("base", "other"), Map.of("base", "broken"))) {
+            assertThat(call("get_settings", args).at("/result/isError").asBoolean()).as(args.toString()).isTrue();
+        }
+        assertThat(text(call("get_settings", Map.of("base", "shop", "cleanup_days", "1")))).contains("Неизвестный параметр cleanup_days");
+        assertThat(text(call("get_settings", Map.of()))).contains("Доступные базы: shop");
+        assertThat(database("McpShop").queryForObject("SELECT COUNT(*) FROM Settings", Integer.class)).isZero();
+    }
+
+    private JsonNode settings(String base) throws Exception {
+        JsonNode result = call("get_settings", Map.of("base", base));
+        assertThat(result.at("/result/isError").asBoolean()).as(text(result)).isFalse();
+        return json.readTree(text(result));
+    }
+
     private List<Integer> ids(Map<String, Object> filters) {
         Map<String, Object> args = new HashMap<>(filters);
         args.put("from", "2026-03-05");
@@ -366,7 +403,7 @@ class McpServerTest extends MssqlTestBase {
 
     private static void fill(String database, String user, int rows) {
         JdbcTemplate target = database(database);
-        for (String table : List.of("EventLogSync", "Users", "Computers", "Applications", "Metadata", "EventNames")) {
+        for (String table : List.of("EventLogSync", "Users", "Computers", "Applications", "Metadata", "EventNames", "Settings")) {
             target.update("DELETE FROM " + table);
         }
         target.update("INSERT INTO Users (user_id, user_name, uuid) VALUES (1, ?, 'u')", user);

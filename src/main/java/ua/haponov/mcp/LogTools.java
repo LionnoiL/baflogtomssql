@@ -13,17 +13,22 @@ import ua.haponov.bases.BasesHealth;
 import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.InfoBases;
 import ua.haponov.bases.SchemaInitializer;
+import ua.haponov.dto.Event;
 import ua.haponov.dto.Log;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.LogService;
+import ua.haponov.services.SettingsService;
 
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
+import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -33,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-/** Инструменты MCP: список баз и поиск по журналу. */
+/** Инструменты MCP: список баз, поиск по журналу и просмотр настроек. */
 @Slf4j
 public class LogTools {
 
@@ -62,21 +67,32 @@ public class LogTools {
                         int returned, boolean hasMore, String note, List<LogRecord> records) {
     }
 
+    /** Без названия и кода - событие, которого нет в справочнике этой базы. */
+    record EventDto(Integer id, String name, String code) {
+    }
+
+    record SettingsDto(String base, boolean cleanupEnabled, int keepDays, List<EventDto> excludedEvents,
+                       boolean deleteFromJournalAfterTransfer, List<String> weekendDays,
+                       String nightStart, String nightEnd) {
+    }
+
     private final InfoBases bases;
     private final BasesHealth health;
     private final SchemaInitializer schema;
     private final LogService logService;
     private final DictionaryService dictionaryService;
+    private final SettingsService settingsService;
     private final ObjectMapper objectMapper;
     private final Map<String, Semaphore> permits = new ConcurrentHashMap<>();
 
     LogTools(InfoBases bases, BasesHealth health, SchemaInitializer schema, LogService logService,
-             DictionaryService dictionaryService, ObjectMapper objectMapper) {
+             DictionaryService dictionaryService, SettingsService settingsService, ObjectMapper objectMapper) {
         this.bases = bases;
         this.health = health;
         this.schema = schema;
         this.logService = logService;
         this.dictionaryService = dictionaryService;
+        this.settingsService = settingsService;
         this.objectMapper = objectMapper;
     }
 
@@ -95,6 +111,46 @@ public class LogTools {
                 или ни одного, вернется список вариантов. hasMore = true означает, что есть еще записи: сузьте период \
                 или задайте to равным времени последней полученной записи. Тексты длиннее %d символов обрезаются с пометкой. %s"""
                 .formatted(MAX_TEXT_LENGTH, DATA_WARNING), searchParameters(), List.of("base", "from", "to"));
+    }
+
+    McpSchema.Tool getSettingsTool() {
+        return tool("get_settings", "Настройки базы", """
+                Показывает настройки одной базы 1С. Изменить их можно только на странице сервиса. \
+                cleanupEnabled - включено ли удаление старых записей из MS SQL; keepDays - сколько дней они хранятся; \
+                excludedEvents - события, записи которых не удаляются; если cleanupEnabled = false, из MS SQL не удаляется ничего. \
+                deleteFromJournalAfterTransfer - удаляются ли записи из журнала самой 1С после переноса, \
+                от остальных настроек очистки не зависит. weekendDays, nightStart, nightEnd - выходные и ночное время \
+                для отчета о подозрительных действиях, null - ночное время не проверяется.""",
+                settingsParameters(), List.of("base"));
+    }
+
+    private static Map<String, Object> settingsParameters() {
+        return Map.of("base", string("id базы из list_bases"));
+    }
+
+    McpSchema.CallToolResult getSettings(Map<String, Object> arguments) {
+        Map<String, Object> args = arguments == null ? Map.of() : arguments;
+        return respond("get_settings", () -> {
+            checkNames(args, settingsParameters());
+            InfoBase base = base(args);
+            return inBase(base, () -> settings(base));
+        });
+    }
+
+    private SettingsDto settings(InfoBase base) {
+        Map<Integer, Event> events = dictionaryService.getEventNames().stream()
+                .collect(Collectors.toMap(Event::getId, event -> event));
+        List<EventDto> excluded = settingsService.getExcludedEventIds().stream().map(id -> {
+            Event event = events.get(id);
+            return event == null ? new EventDto(id, null, null) : new EventDto(id, event.getName(), event.getCode());
+        }).toList();
+        List<String> weekend = settingsService.getWeekendDays().stream()
+                .map(day -> DayOfWeek.of(day).getDisplayName(TextStyle.FULL_STANDALONE, Locale.forLanguageTag("ru"))).toList();
+        String nightStart = settingsService.getNightStartTime();
+        String nightEnd = settingsService.getNightEndTime();
+        boolean night = !nightStart.isEmpty() && !nightEnd.isEmpty(); // так же решает отчет
+        return new SettingsDto(base.id(), settingsService.isCleanupEnabled(), settingsService.getCleanupDays(), excluded,
+                settingsService.isCleanupSQLiteEnabled(), weekend, night ? nightStart : null, night ? nightEnd : null);
     }
 
     private static Map<String, Object> searchParameters() {
@@ -125,7 +181,7 @@ public class LogTools {
     McpSchema.CallToolResult searchLogs(Map<String, Object> arguments) {
         Map<String, Object> args = arguments == null ? Map.of() : arguments;
         return respond("search_logs", () -> {
-            checkNames(args);
+            checkNames(args, searchParameters());
             InfoBase base = base(args);
             LocalDateTime from = time(args, "from", false);
             LocalDateTime to = time(args, "to", true);
@@ -224,8 +280,8 @@ public class LogTools {
     }
 
     /** Опечатка в имени отбора не должна молча вернуть записи без этого отбора. */
-    private static void checkNames(Map<String, Object> args) {
-        Set<String> known = searchParameters().keySet();
+    private static void checkNames(Map<String, Object> args, Map<String, Object> parameters) {
+        Set<String> known = parameters.keySet();
         args.keySet().stream().filter(name -> !known.contains(name)).findFirst().ifPresent(name -> {
             throw new ToolException("Неизвестный параметр " + name + ". Есть параметры: " + String.join(", ", known) + ".");
         });
