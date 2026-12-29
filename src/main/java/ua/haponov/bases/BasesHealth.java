@@ -45,14 +45,17 @@ public class BasesHealth implements HealthIndicator {
         Health.Builder health = Health.unknown();
         List<Status> statuses = new ArrayList<>();
         for (InfoBase base : bases.all()) {
-            Status status = database.getOrDefault(base.id(), Status.UNKNOWN);
-            if (status.equals(Status.UP) && journalChangeService.isPending(base.id())) {
-                status = DEGRADED;
-            }
+            Status status = status(base);
             statuses.add(status);
             health.withDetail(base.id(), status.getCode());
         }
         return health.status(overall(statuses)).build();
+    }
+
+    /** Последний известный результат, без обращения к базе. */
+    public Status status(InfoBase base) {
+        Status status = database.getOrDefault(base.id(), Status.UNKNOWN);
+        return status.equals(Status.UP) && journalChangeService.isPending(base.id()) ? DEGRADED : status;
     }
 
     static Status overall(List<Status> statuses) {
