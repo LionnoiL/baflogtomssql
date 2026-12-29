@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
@@ -18,6 +19,7 @@ import java.util.Map;
 /** Если база MS SQL недоступна, страница предлагает перейти к другой базе, а API отвечает 503. */
 @Slf4j
 @ControllerAdvice
+@Order(0)
 @RequiredArgsConstructor
 public class BaseUnavailableHandler {
 

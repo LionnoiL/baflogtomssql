@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -21,12 +22,14 @@ public class LogService {
     static final int MAX_PAGE_SIZE = 1000;
 
     private static final int GUID_LENGTH = 36;
+    private static final Pattern GUID = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     /** Среди скольких последних записей периода текст ищется сначала. */
     static final int FIRST_SEARCH_ROWS = 10_000;
 
     private static final String SELECT_LOGS = "SELECT els.row_id as id, els.event_date as timestamp, els.comment as message, els.data_info as dataInfo, " +
             "u.user_name as userName, en.event_human_name as eventName, c.computer_name as computerName, " +
-            "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor ";
+            "app.app_name as applicationName, m.metadata_name as metadataName, sl.severity_name as severityName, sl.severity_color as severityColor, " +
+            "els.data_key as data, en.event_code as eventCode, els.severity as severityId, els.session_id as session, els.transaction_id as transactionId ";
 
     // Меньше 5000 блокировок, чтобы MS SQL не блокировал таблицу целиком
     static final int DELETE_BATCH_SIZE = 4000;
@@ -77,8 +80,17 @@ public class LogService {
         return jdbcTemplate.update(sql.toString(), params.toArray());
     }
 
+    /** Старые записи сначала. */
     public Map<String, Object> getLogsPaged(
             int page, int size, String guid, String search, LocalDateTime from, LocalDateTime to,
+            List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
+            List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
+        return getLogsPaged(false, page, size, guid, search, from, to,
+                computerIds, userIds, appIds, eventIds, severityIds, metadataIds);
+    }
+
+    public Map<String, Object> getLogsPaged(
+            boolean newestFirst, int page, int size, String guid, String search, LocalDateTime from, LocalDateTime to,
             List<Integer> computerIds, List<Integer> userIds, List<Integer> appIds,
             List<Integer> eventIds, List<Integer> severityIds, List<Integer> metadataIds) {
 
@@ -86,7 +98,7 @@ public class LogService {
         size = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
 
         Filter filter = filter(guid, search, from, to, computerIds, userIds, appIds, eventIds, severityIds, metadataIds);
-        List<Log> logs = findPage(filter, "ASC", (long) page * size, size);
+        List<Log> logs = findPage(filter, newestFirst ? "DESC" : "ASC", (long) page * size, size);
         int totalRows = total(filter, page, size, logs.size());
 
         return Map.of(
@@ -151,10 +163,17 @@ public class LogService {
         List<Object> params = new ArrayList<>(filter.params());
         params.add(offset);
         params.add(size);
-        return jdbcTemplate.query(SELECT_LOGS + "FROM (SELECT els.row_id" + filter.from() + order
+        List<Log> logs = jdbcTemplate.query(SELECT_LOGS + "FROM (SELECT els.row_id" + filter.from() + order
                         + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) page INNER LOOP JOIN EventLogSync els ON els.row_id = page.row_id "
                         + getJoins() + order + filter.option(),
                 new BeanPropertyRowMapper<>(Log.class), params.toArray());
+        for (Log log : logs) {
+            // В data_key попадает любое значение нужной длины, не только GUID
+            if (log.getData() != null && !GUID.matcher(log.getData()).matches()) {
+                log.setData(null);
+            }
+        }
+        return logs;
     }
 
     /** На неполной странице количество уже известно, отдельный подсчет - второй такой же поиск - не нужен. */

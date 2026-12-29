@@ -163,7 +163,7 @@ class MultiBaseTest extends MssqlTestBase {
     }
 
     private static MockHttpServletRequestBuilder asAdmin(MockHttpServletRequestBuilder request) {
-        return request.with(user("admin"));
+        return request.with(user("admin").roles("ADMIN"));
     }
 
     private static String users(String database) {

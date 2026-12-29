@@ -17,5 +17,11 @@ public class Log {
     private String eventName;
     private String userName;
     private String dataInfo;
+    /** GUID ссылки на объект 1С или null. Другое содержимое data сюда не попадает. */
+    private String data;
+    private String eventCode;
+    private Integer severityId;
+    private Integer session;
+    private Integer transactionId;
 
 }

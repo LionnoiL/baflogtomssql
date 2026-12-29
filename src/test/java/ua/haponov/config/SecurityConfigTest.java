@@ -9,6 +9,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.env.StandardEnvironment;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -184,7 +185,7 @@ class SecurityConfigTest extends MssqlTestBase {
     @Test
     void emptyCredentialsAreRefused() {
         SecurityConfig config = new SecurityConfig();
-        assertThatThrownBy(() -> config.userDetailsService("admin", " ", config.passwordEncoder()))
+        assertThatThrownBy(() -> config.userDetailsService("admin", " ", config.passwordEncoder(), new StandardEnvironment()))
                 .isInstanceOf(IllegalStateException.class);
     }
 

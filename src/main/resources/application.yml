@@ -3,6 +3,8 @@ app:
   security:
     username: ${APP_USERNAME}
     password: ${APP_PASSWORD}
+  api:
+    query-timeout-seconds: ${API_QUERY_TIMEOUT_SECONDS:30} # предел каждого запроса к MS SQL для /api/logs
   mcp:
     token: ${MCP_TOKEN:} # пустой - MCP-сервер выключен
   sqlite:
@@ -25,6 +27,7 @@ management:
   endpoint:
     health:
       show-details: when-authorized
+      roles: ADMIN
       status:
         # UNKNOWN раньше UP: иначе ping и diskSpace скрывают, что базы еще не проверены
         order: DOWN, OUT_OF_SERVICE, DEGRADED, UNKNOWN, UP
