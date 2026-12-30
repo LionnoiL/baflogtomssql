@@ -6,5 +6,8 @@
         th:text="${#messages.msg('status.transfer.' + base.transfer)}"></span><span th:if="${base.lastRecord != null}"
         th:text="|; #{status.last-record(${#temporals.format(base.lastRecord, 'dd.MM.yyyy HH:mm:ss')})}|"></span><span th:if="${base.records != null}"
         th:text="|; #{status.records(${#numbers.formatInteger(base.records, 1, 'WHITESPACE')}, ${#strings.toString(base.dataMb)}, ${#strings.toString(base.transactionLogMb)})}|"></span></span>
+<!-- Записи не удаляются из журнала 1С (StatusReport.DeletionError) -->
+<div class="small text-danger" th:fragment="deletion(error)" th:if="${error != null}"
+     th:text="#{status.deletion(${error.text}, ${#temporals.format(error.time, 'dd.MM.yyyy HH:mm:ss')}, ${error.pendingRanges})}"></div>
 </body>
 </html>

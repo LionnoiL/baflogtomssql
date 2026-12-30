@@ -124,7 +124,7 @@ class SecurityConfigTest extends MssqlTestBase {
     @CsvSource({
             "unknown_key, 1", "cleanup_days, 0", "cleanup_days, -1", "cleanup_days, abc", "cleanup_days, ''",
             "cleanup_enabled, yes", "cleanup_excluded_event_ids, '1,x'", "cleanup_excluded_event_ids, '1,,2'",
-            "weekend_days, 8", "night_start_time, 25:00", "night_end_time, abc", "skipped_events, 'a\"b'"
+            "cleanup_sqlite_enabled, true", "weekend_days, 8", "night_start_time, 25:00", "night_end_time, abc", "skipped_events, 'a\"b'"
     })
     void invalidSettingsAreRejected(String key, String value) throws Exception {
         save(key, value, 400);

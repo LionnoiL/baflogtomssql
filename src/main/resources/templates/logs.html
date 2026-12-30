@@ -272,6 +272,9 @@
     <div class="alert alert-warning py-2 mb-2" th:each="warning : ${status.warnings}" th:text="${warning}"></div>
     <div class="alert alert-danger py-2 mb-2" th:if="${journalChange == null and status.bases[0].reason != null}"
          th:text="|#{setup.status.DEGRADED}: ${status.bases[0].reason}|"></div>
+    <div class="alert alert-warning py-2 mb-2" th:if="${status.bases[0].journalDeletionError != null}">
+        <div th:replace="~{status :: deletion(${status.bases[0].journalDeletionError})}"></div>
+    </div>
     <div class="alert alert-danger mb-2" th:if="${journalChange != null}">
         <p class="fw-bold mb-1" th:text="#{journal.changed.title}">Перенос остановлен: изменился путь к журналу</p>
         <div><span th:text="#{journal.changed.previous}">Было:</span> <code th:text="${journalChange.previousPath}"></code></div>
@@ -607,6 +610,10 @@
                                        th:text="#{options.cleanup.enabledSQLite}">Включить
                                     удаление записей из журнала регистрации после переноса</label>
                                 <div class="form-text" th:if="${textJournal}" th:text="#{options.cleanup.textJournal}"></div>
+                                <th:block th:if="${!textJournal}">
+                                    <div class="alert alert-warning py-2 mt-2 mb-1" th:text="#{options.cleanup.sqlite.warning}"></div>
+                                    <div class="form-text" th:text="#{options.cleanup.sqlite.vacuum}"></div>
+                                </th:block>
                             </div>
 
 

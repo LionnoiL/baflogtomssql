@@ -150,6 +150,7 @@ public class LogMigrationService {
     private final DictionaryService dictionaryService;
     private final JournalChangeService journalChangeService;
     private final TransferStatus status;
+    private final SourceCleanupStatus deletions;
     private final Map<String, TextJournal.Memory> textJournals = new ConcurrentHashMap<>();
     /** Не final: в тестах ждать незачем. */
     Duration settleTime = Duration.ofSeconds(30);
@@ -159,13 +160,15 @@ public class LogMigrationService {
                                SettingsService settingsService,
                                DictionaryService dictionaryService,
                                JournalChangeService journalChangeService,
-                               TransferStatus status) {
+                               TransferStatus status,
+                               SourceCleanupStatus deletions) {
         this.batchSize = batchSize;
         this.dataSource = dataSource;
         this.settingsService = settingsService;
         this.dictionaryService = dictionaryService;
         this.journalChangeService = journalChangeService;
         this.status = status;
+        this.deletions = deletions;
     }
 
     @EventListener
@@ -233,8 +236,10 @@ public class LogMigrationService {
         mssqlConn.commit();
         dictionaryService.refreshEventCache();
 
-        SourceCleanup cleanup = new SourceCleanup(sqlitePath, mssqlConn);
-        if (state.maxTicks() != null && settingsService.isCleanupSQLiteEnabled()) {
+        SourceCleanup cleanup = new SourceCleanup(sqlitePath, mssqlConn, deletions);
+        if (!settingsService.isCleanupSQLiteEnabled()) {
+            deletions.notUsed();
+        } else if (state.maxTicks() != null) {
             cleanup.deletePending(state.maxTicks()); // то, что не удалось удалить в прошлых циклах
         }
 
@@ -351,6 +356,7 @@ public class LogMigrationService {
         TextJournal.Memory memory = textJournals.computeIfAbsent(
                 BaseContext.currentId() + "|" + lgf, key -> new TextJournal.Memory(lgf));
         try (TextJournal journal = new TextJournal(lgf, memory, startDate == null ? null : startDate.atStartOfDay(), settleTime)) {
+            deletions.notUsed();
             journal.resolve(mssqlConn);
             journalChangeService.resolved();
             DictionarySync dictionaries = new DictionarySync(journal.codes(), mssqlConn, DictionarySync.Matching.UUID);

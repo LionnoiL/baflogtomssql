@@ -24,12 +24,14 @@ class SourceCleanup {
 
     private final String sqlitePath;
     private final Connection conn;
+    private final SourceCleanupStatus status;
     /** После неудачи ждем следующего цикла, чтобы занятый файл не тормозил каждую пачку. */
     private boolean failed;
 
-    SourceCleanup(String sqlitePath, Connection conn) {
+    SourceCleanup(String sqlitePath, Connection conn, SourceCleanupStatus status) {
         this.sqlitePath = sqlitePath;
         this.conn = conn;
+        this.status = status;
     }
 
     /**
@@ -49,24 +51,28 @@ class SourceCleanup {
     }
 
     void deletePending(long maxTicks) throws SQLException {
+        List<Range> ranges = loadPending();
         if (failed) {
+            status.waiting(ranges.size());
             return;
         }
-        for (Range range : loadPending()) {
+        int pending = ranges.size();
+        for (Range range : ranges) {
             int deleted;
             try {
                 deleted = SourceLog.deleteRange(sqlitePath, range.firstId(), range.lastId(), maxTicks,
                         range.keptEventCodes());
             } catch (SQLException e) {
                 failed = true;
-                log.warn("Failed to clear records in SQLite with ID range [{} - {}], will retry in the next cycle: {}",
-                        range.firstId(), range.lastId(), e.getMessage());
+                status.failed(e, pending);
                 return;
             }
             log.info("Cleared {} records in SQLite with ID range [{} - {}].",
                     deleted, range.firstId(), range.lastId());
             forget(range);
+            pending--;
         }
+        status.succeeded();
     }
 
     static void discardPending(Connection conn) throws SQLException {

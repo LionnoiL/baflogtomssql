@@ -2,6 +2,12 @@ package ua.haponov.services;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import java.sql.SQLException;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -19,6 +25,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@ExtendWith(OutputCaptureExtension.class)
 class LogMigrationServiceTest extends MssqlTestBase {
 
     /** 2026-01-01 00:00:00 UTC в единицах журнала. */
@@ -31,6 +38,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
     private JdbcTemplate journal;
     private Runnable migration;
     private JournalChangeService journalChanges;
+    private final SourceCleanupStatus deletions = new SourceCleanupStatus();
 
     @BeforeEach
     void setUp() {
@@ -351,10 +359,124 @@ class LogMigrationServiceTest extends MssqlTestBase {
         }
         assertThat(rowIds()).hasSize(9);
         assertThat(journalIds()).hasSize(9);
+        assertThat(deletions.of("").code()).isEqualTo("busy");
+        assertThat(deletions.of("").pending()).isEqualTo(3);
 
         migration.run(); // новых строк нет, но остаток удаляется
         assertThat(journalIds()).containsExactly(1L, 2L);
         assertThat(count("PendingSourceDelete")).isZero();
+    }
+
+    /** 1 - нет прав на файл, 2 - на папку, 3 - на то и другое. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3})
+    void lostRightsAreReportedAndForgottenAfterDeletion(int denied, CapturedOutput output) {
+        setting("cleanup_sqlite_enabled", "true");
+        events(1, 2, 0);
+        migration.run();
+        assertThat(deletions.of("")).isNull();
+        events(3, 9, 0);
+        try {
+            assertThat((denied & 1) == 0 || file.toFile().setWritable(false)).isTrue();
+            assertThat((denied & 2) == 0 || dir.toFile().setWritable(false)).isTrue();
+            migration.run();
+            migration.run();
+            assertThat(rowIds()).hasSize(9);
+            assertThat(deletions.of("").code()).isEqualTo("no-access");
+            assertThat(deletions.of("").pending()).isEqualTo(count("PendingSourceDelete")).isEqualTo(3);
+        } finally {
+            dir.toFile().setWritable(true);
+            file.toFile().setWritable(true);
+        }
+        assertThat(output.getAll().split("Failed to clear", -1)).hasSize(2);
+        migration.run();
+        assertThat(journalIds()).isEmpty();
+        assertThat(deletions.of("")).isNull();
+        assertThat(output).contains("works again");
+    }
+
+    @Test
+    void warningsAreRareButEveryNewReasonIsLogged(CapturedOutput output) {
+        SQLException busy = new SQLException("x", null, 5);
+        SQLException denied = new SQLException("x", null, 8);
+        java.util.function.IntSupplier warnings = () -> output.getAll().split("Failed to clear", -1).length - 1;
+        deletions.failed(busy, 1);
+        deletions.failed(busy, 2);
+        assertThat(warnings.getAsInt()).isEqualTo(1);
+        assertThat(deletions.of("").pending()).isEqualTo(2);
+        deletions.failed(denied, 2);
+        deletions.failed(busy, 2);
+        deletions.failed(busy, 2);
+        assertThat(warnings.getAsInt()).isEqualTo(3);
+        deletions.succeeded();
+        deletions.failed(busy, 1); // 1С занимает файл снова и снова
+        deletions.succeeded();
+        assertThat(warnings.getAsInt()).isEqualTo(3);
+        assertThat(output.getAll().split("works again", -1)).hasSize(2);
+        deletions.failed(denied, 1); // а права пропали во второй раз
+        assertThat(warnings.getAsInt()).isEqualTo(4);
+        deletions.warningInterval = java.time.Duration.ZERO;
+        deletions.failed(denied, 1);
+        assertThat(warnings.getAsInt()).isEqualTo(5);
+        assertThat(deletions.of("").code()).isEqualTo("no-access");
+        deletions.failed(new SQLException("x", null, 13), 1);
+        assertThat(deletions.of("").code()).isEqualTo("other");
+    }
+
+    @Test
+    void firstDeletionRebuildsTheFileAndLogsIt(CapturedOutput output) {
+        setting("cleanup_sqlite_enabled", "true");
+        events(1, 7, 0);
+        try {
+            assertThat(dir.toFile().setWritable(false)).isTrue();
+            migration.run();
+            migration.run();
+        } finally {
+            dir.toFile().setWritable(true);
+        }
+        assertThat(output.getAll().split("stopped after", -1)).hasSize(2);
+        assertThat(journalIds()).hasSize(7);
+        migration.run();
+        assertThat(journalIds()).isEmpty();
+        assertThat(journal.queryForObject("PRAGMA auto_vacuum", Integer.class)).isEqualTo(2);
+        assertThat(output.getAll().split("Rebuilding the SQLite journal", -1)).hasSize(2);
+        assertThat(output).containsPattern("is rebuilt in \\d+ ms: \\d+ bytes before, \\d+ bytes after");
+    }
+
+    @Test
+    void switchedOffDeletionIsNotAnError() {
+        setting("cleanup_sqlite_enabled", "true");
+        deletions.failed(new SQLException("x", null, 5), 1);
+        setting("cleanup_sqlite_enabled", "false");
+        migration.run();
+        assertThat(deletions.of("")).isNull();
+    }
+
+    @Test
+    void accessCheckDoesNotTouchTheJournal() throws Exception {
+        events(1, 3, 0);
+        byte[] before = Files.readAllBytes(file);
+        var modified = Files.getLastModifiedTime(file);
+        assertThat(SourceAccess.check(file.toString())).isNull();
+        assertThat(SourceAccess.check(dir.toString())).isNull();
+        assertThat(SourceAccess.check(dir.resolve("none.lgd").toString()).code()).isEqualTo("unknown");
+        assertThat(Files.readAllBytes(file)).isEqualTo(before);
+        assertThat(Files.getLastModifiedTime(file)).isEqualTo(modified);
+        try (var files = Files.list(dir)) {
+            assertThat(files).containsExactly(file);
+        }
+        try {
+            file.toFile().setWritable(false);
+            assertThat(SourceAccess.check(file.toString()).code()).isEqualTo("file");
+            dir.toFile().setWritable(false);
+            assertThat(SourceAccess.check(file.toString()).code()).isEqualTo("both");
+            file.toFile().setWritable(true);
+            assertThat(SourceAccess.check(file.toString()))
+                    .isEqualTo(new SourceAccess.Problem("folder", dir.toString(), System.getProperty("user.name")));
+        } finally {
+            dir.toFile().setWritable(true);
+            file.toFile().setWritable(true);
+        }
     }
 
     @Test
@@ -498,7 +620,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
 
     private Runnable service(Path path) {
         LogMigrationService service = new LogMigrationService(BATCH, jdbc.getDataSource(),
-                new SettingsService(jdbc), new DictionaryService(jdbc), journalChanges, new TransferStatus());
+                new SettingsService(jdbc), new DictionaryService(jdbc), journalChanges, new TransferStatus(), deletions);
         return () -> service.runMigration(path.toString());
     }
 

@@ -7,6 +7,7 @@ import ua.haponov.bases.BasesHealth;
 import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.SetupStore;
 import ua.haponov.config.BuildInfo;
+import ua.haponov.services.SourceCleanupStatus;
 import ua.haponov.services.TransferStatus;
 
 import java.io.IOException;
@@ -32,6 +33,7 @@ public class StatusService {
     private final BasesHealth health;
     private final TransferStatus transfer;
     private final BaseStats stats;
+    private final SourceCleanupStatus deletions;
     private final SetupStore store;
     private final MessageSource messages;
 
@@ -84,7 +86,13 @@ public class StatusService {
                 known ? seconds(database.lastRecord()) : null, known ? database.records() : null,
                 known ? database.data() >> 20 : null, known ? database.dataUsed() >> 20 : null,
                 known ? database.log() >> 20 : null, known ? database.logUsed() >> 20 : null,
-                known ? seconds(database.checkedAt()) : null);
+                known ? seconds(database.checkedAt()) : null, deletionError(base, locale));
+    }
+
+    private StatusReport.DeletionError deletionError(InfoBase base, Locale locale) {
+        SourceCleanupStatus.Failure failure = deletions.of(base.id());
+        return failure == null ? null : new StatusReport.DeletionError(seconds(failure.time()),
+                text(locale, "status.deletion." + failure.code()), failure.pending());
     }
 
     private String error(String code, TransferStatus.Failure failure, Locale locale) {

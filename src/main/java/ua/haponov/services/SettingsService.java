@@ -2,8 +2,12 @@ package ua.haponov.services;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.MessageSourceResolvable;
+import org.springframework.context.support.DefaultMessageSourceResolvable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import ua.haponov.bases.InfoBase;
+import ua.haponov.bases.JournalPath;
 
 import java.sql.Timestamp;
 import java.time.LocalDate;
@@ -38,6 +42,24 @@ public class SettingsService {
         return jdbcTemplate.query(sql, (rs, rowNum) ->
                 Map.entry(rs.getString("setting_key"), rs.getString("setting_value"))
         ).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /**
+     * Можно ли включить удаление из журнала этой базы. Уже включенное не проверяется: страница сохраняет все настройки
+     * сразу, и о пропавших правах сообщает состояние базы.
+     *
+     * @return ключ и параметры текста с причиной отказа; null - можно
+     */
+    public MessageSourceResolvable sourceCleanupProblem(InfoBase base) {
+        if (isCleanupSQLiteEnabled()) {
+            return null;
+        }
+        if (JournalPath.isTextJournal(base.sqlitePath())) {
+            return new DefaultMessageSourceResolvable("options.cleanup.textJournal");
+        }
+        SourceAccess.Problem problem = SourceAccess.check(base.sqlitePath());
+        return problem == null ? null : new DefaultMessageSourceResolvable(
+                new String[]{"options.cleanup.denied." + problem.code()}, new Object[]{problem.folder(), problem.account()});
     }
 
     /** Проверка без записи. @throws InvalidSettingException как у setSetting */

@@ -829,7 +829,7 @@ class TextJournalTest extends MssqlTestBase {
     // --- вспомогательное
 
     private void restart() {
-        service = new LogMigrationService(3, jdbc.getDataSource(), new SettingsService(jdbc), new DictionaryService(jdbc), changes, new TransferStatus());
+        service = new LogMigrationService(3, jdbc.getDataSource(), new SettingsService(jdbc), new DictionaryService(jdbc), changes, new TransferStatus(), new SourceCleanupStatus());
         service.settleTime = Duration.ZERO;
     }
 

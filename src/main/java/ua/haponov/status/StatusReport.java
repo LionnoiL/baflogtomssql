@@ -23,7 +23,16 @@ public record StatusReport(Service service, List<Base> bases, List<Disk> disks, 
      */
     public record Base(String id, String name, String state, String reason, String journalFormat, String transfer,
                        LocalDateTime lastSuccessfulCycle, Error lastError, LocalDateTime lastRecord, Long records,
-                       Long dataMb, Long dataUsedMb, Long transactionLogMb, Long transactionLogUsedMb, LocalDateTime checkedAt) {
+                       Long dataMb, Long dataUsedMb, Long transactionLogMb, Long transactionLogUsedMb, LocalDateTime checkedAt,
+                       DeletionError journalDeletionError) {
+    }
+
+    /**
+     * Почему записи не удаляются из журнала SQLite самой 1С. На перенос и state не влияет.
+     *
+     * @param pendingRanges сколько диапазонов перенесенных записей ждет удаления
+     */
+    public record DeletionError(LocalDateTime time, String text, int pendingRanges) {
     }
 
     /** @param failedCycles сколько циклов не удалось подряд */
