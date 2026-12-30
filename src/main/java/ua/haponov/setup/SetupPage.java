@@ -7,6 +7,7 @@ import org.springframework.ui.Model;
 import ua.haponov.bases.InfoBase;
 import ua.haponov.bases.InfoBases;
 import ua.haponov.bases.SetupStore;
+import ua.haponov.bases.WindowsLogin;
 import ua.haponov.services.DictionaryService;
 import ua.haponov.services.SettingsService;
 import ua.haponov.status.StatusService;
@@ -49,7 +50,8 @@ public class SetupPage {
         model.addAttribute("damaged", store.isDamaged());
         model.addAttribute("configDir", store.dir().toString());
         model.addAttribute("connection", connected ? new ConnectionView(state.connection().server(), state.connection().port(),
-                state.connection().login(), state.connection().oldTls()) : null);
+                state.connection().account(), state.connection().oldTls()) : null);
+        model.addAttribute("windowsAccount", WindowsLogin.isAvailable() ? WindowsLogin.account() : null);
         model.addAttribute("status", status.report(bases.all(), LocaleContextHolder.getLocale()));
         model.addAttribute("journals", bases.all().stream().collect(Collectors.toMap(InfoBase::id, InfoBase::sqlitePath)));
         model.addAttribute("detached", state.detached());

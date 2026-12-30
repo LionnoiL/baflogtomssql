@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Проверенный список баз. Базы заданы либо в файле настроек (app.bases или SQLITE_PATH), тогда список неизменен
@@ -22,6 +23,8 @@ import java.util.Set;
 @Slf4j
 @Component
 public class InfoBases {
+
+    private static final Pattern WINDOWS_LOGIN = Pattern.compile("(?i);\\s*integratedSecurity\\s*=\\s*(true|sspi)\\s*(;|$)");
 
     private final SetupStore store;
     private final boolean fromSettings;
@@ -35,22 +38,32 @@ public class InfoBases {
                      @Value("${app.journal.start-date:}") String startDate,
                      @Value("${app.mssql.username:}") String username,
                      @Value("${app.mssql.password:}") String password,
+                     @Value("${app.mssql.windows-auth:false}") boolean windowsAuth,
                      SetupStore store) {
         this.store = store;
-        this.username = username;
-        this.password = password;
+        boolean windows = windowsAuth || WINDOWS_LOGIN.matcher(mssqlUrl).find();
+        this.username = windows ? null : username;
+        this.password = windows ? null : password;
         boolean noList = properties.bases() == null || properties.bases().isEmpty();
         fromSettings = !noList || !isBlank(sqlitePath);
         if (!fromSettings) {
+            SetupStore.Connection connection = store.state().connection();
+            checkWindows(connection != null && connection.windows());
             all = store.state().bases().stream().map(base -> toInfoBase(store.state(), base)).toList();
             if (all.isEmpty()) {
                 log.info("No bases are configured yet. Add them on the /setup page.");
             }
             return;
         }
-        check(!isBlank(username) && !isBlank(password), "set MSSQL_USER and MSSQL_PASS");
+        check(windows || !isBlank(username) && !isBlank(password),
+                "set MSSQL_USER and MSSQL_PASS, or MSSQL_WINDOWS_AUTH=true to use the Windows account of the service");
+        checkWindows(windows);
+        if (windows && !isBlank(username)) {
+            log.warn("MSSQL_USER and MSSQL_PASS are ignored: the Windows account '{}' is used for MS SQL.", WindowsLogin.account());
+        }
+        String url = windows ? withWindowsLogin(mssqlUrl) : mssqlUrl;
         if (noList) {
-            all = List.of(new InfoBase("main", "main", sqlitePath, mssqlUrl, date(startDate)));
+            all = List.of(new InfoBase("main", "main", sqlitePath, url, date(startDate)));
             return;
         }
 
@@ -72,7 +85,7 @@ public class InfoBases {
         }
         all = properties.bases().stream()
                 .map(base -> new InfoBase(base.id(), isBlank(base.name()) ? base.id() : base.name(),
-                        base.sqlitePath(), withDatabase(mssqlUrl, base.mssqlDb().trim()), date(base.startDate())))
+                        base.sqlitePath(), withDatabase(url, base.mssqlDb().trim()), date(base.startDate())))
                 .toList();
     }
 
@@ -81,6 +94,7 @@ public class InfoBases {
         return fromSettings;
     }
 
+    /** null - вход под учетной записью Windows. */
     public String username() {
         return fromSettings ? username : store.state().connection().login();
     }
@@ -112,6 +126,18 @@ public class InfoBases {
 
     public Optional<InfoBase> find(String id) {
         return all.stream().filter(base -> Objects.equals(base.id(), id)).findFirst();
+    }
+
+    static String withWindowsLogin(String url) {
+        String rest = url.replaceAll("(?i);\\s*integratedSecurity\\s*=[^;]*", "");
+        return rest + (rest.endsWith(";") ? "" : ";") + "integratedSecurity=true;";
+    }
+
+    /** Не останавливает запуск: страница и лог должны остаться доступны. */
+    private static void checkWindows(boolean used) {
+        if (used && !WindowsLogin.isAvailable()) {
+            log.error("MS SQL is configured to use the Windows account of the service, but this is not Windows. Bases will be unavailable.");
+        }
     }
 
     static String withDatabase(String url, String database) {

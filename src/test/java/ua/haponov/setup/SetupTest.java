@@ -177,6 +177,27 @@ class SetupTest extends MssqlTestBase {
         assertPasswordIsNowhere(output, wrong, admin, proxied);
     }
 
+    /** На Linux вход Windows доходит до загрузки библиотеки: TLS уже согласован, сервер отвечает. */
+    @Test
+    void windowsAccountNeedsWindowsAndTheLibrary() throws Exception {
+        start();
+        Map<String, String> form = Map.of("mode", "windows", "server", MSSQL.getHost(), "port", port());
+        assertThat(get("/setup").body()).doesNotContain("modeWindows");
+        assertThat(alert(post("/setup/connection", form).body())).contains("лише якщо сервіс працює на Windows");
+
+        String os = System.getProperty("os.name");
+        System.setProperty("os.name", "Windows Server 2022");
+        try {
+            assertThat(get("/setup").body()).contains("modeWindows", "Зараз це " + System.getProperty("user.name")).doesNotContain("??");
+            // Пароля нет, поэтому незашифрованное соединение не мешает
+            assertThat(alert(send("/setup/connection", form, "X-Forwarded-For", "10.0.0.5").body()))
+                    .contains("mssql-jdbc_auth-13.2.1", ".dll", "-Djava.library.path");
+        } finally {
+            System.setProperty("os.name", os);
+        }
+        assertThat(config.resolve("bases.json")).doesNotExist();
+    }
+
     @Test
     void unwritableConfigurationIsReportedBeforeAnythingIsCreated() throws Exception {
         Files.createDirectories(config);
@@ -316,9 +337,12 @@ class SetupTest extends MssqlTestBase {
         server.execute("CREATE DATABASE Ready_" + login);
         server.execute("ALTER AUTHORIZATION ON DATABASE::Ready_" + login + " TO " + login);
         Map<String, String> ready = new HashMap<>(form("Ready_" + login));
+        assertThat(add(ready).body()).contains("ростиме, доки не займе весь диск");
         ready.put("confirmed", "Ready_" + login);
         assertThat(add(ready).statusCode()).isEqualTo(200);
         awaitRecords("Ready_" + login, ALL);
+        assertThat(server.queryForObject("SELECT recovery_model_desc FROM sys.databases WHERE name = ?", String.class, "Ready_" + login))
+                .isEqualTo("FULL");
     }
 
     @Test

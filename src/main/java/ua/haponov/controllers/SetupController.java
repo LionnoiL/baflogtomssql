@@ -50,11 +50,15 @@ public class SetupController {
 
     @PostMapping("/connection")
     public String connect(@RequestParam String mode, @RequestParam String server, @RequestParam(defaultValue = "") String port,
-                          @RequestParam String login, @RequestParam String password,
+                          @RequestParam(defaultValue = "") String login, @RequestParam(defaultValue = "") String password,
                           @RequestParam(defaultValue = "") String newLogin,
                           Model model, HttpServletRequest request, HttpServletResponse response, Locale locale) {
         ConnectionForm form = new ConnectionForm(mode, server.trim(), port.trim(), login.trim(), newLogin.trim());
         return run(() -> {
+            if (mode.equals("windows")) {
+                setup.connectWithWindowsAccount(form.server(), form.port());
+                return REDIRECT;
+            }
             if (!isPasswordSafe(request)) {
                 throw new SetupException("password-over-http");
             }

@@ -33,22 +33,43 @@ public class SetupStore {
     /**
      * @param oldTls сервер не поддерживает TLS 1.2
      * @param ready  логин создан и проверен; false - создание не закончено
+     * @param windows вход под учетной записью Windows, от имени которой работает сервис: login и password пусты.
+     *                В файлах версий до 1.3 признака нет, это вход по логину SQL
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Connection(String server, Integer port, String login, String password, boolean oldTls, boolean ready) {
+    public record Connection(String server, Integer port, String login, String password, boolean oldTls, boolean ready,
+                             boolean windows) {
+
+        public Connection(String server, Integer port, String login, String password, boolean oldTls, boolean ready) {
+            this(server, port, login, password, oldTls, ready, false);
+        }
+
+        public static Connection windows(String server, Integer port) {
+            return new Connection(server, port, null, null, false, false, true);
+        }
 
         public String url(String database) {
             return "jdbc:sqlserver://" + server + (port == null ? "" : ":" + port) + ";databaseName=" + database
-                    + ";trustServerCertificate=true;" + (oldTls ? "encrypt=false;sslProtocol=TLSv1;" : "encrypt=true;sslProtocol=TLSv1.2;");
+                    + ";trustServerCertificate=true;" + (oldTls ? "encrypt=false;sslProtocol=TLSv1;" : "encrypt=true;sslProtocol=TLSv1.2;")
+                    + (windows ? "integratedSecurity=true;" : "");
         }
 
         public Connection asReady() {
-            return new Connection(server, port, login, password, oldTls, true);
+            return new Connection(server, port, login, password, oldTls, true, windows);
+        }
+
+        public Connection withOldTls() {
+            return new Connection(server, port, login, password, true, ready, windows);
+        }
+
+        /** От чьего имени идет подключение. */
+        public String account() {
+            return windows ? WindowsLogin.account() : login;
         }
 
         @Override
         public String toString() {
-            return login + "@" + server;
+            return account() + "@" + server;
         }
     }
 

@@ -3,6 +3,7 @@ package ua.haponov.setup;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ua.haponov.bases.SetupStore;
+import ua.haponov.bases.WindowsLogin;
 
 import java.security.SecureRandom;
 import java.sql.Connection;
@@ -32,6 +33,8 @@ public class MssqlServer {
     private static final int LOGIN_EXISTS = 15025;
     private static final Set<Integer> LOGIN_REFUSED = Set.of(18456, 18470, 18486, 18487, 18488);
     private static final int WINDOWS_LOGIN_ONLY = 18452;
+    /** Нет прав создавать таблицы, читать или войти в базу. */
+    private static final Set<Integer> DATABASE_REFUSED = Set.of(NO_PERMISSION, 229, 916, 2760, 4060);
     private static final String MASTER = "master";
     /** Все, что создает schema.sql. */
     private static final Set<String> TABLES = Set.of("SeverityLevels", "Users", "Computers", "Applications", "Metadata",
@@ -39,26 +42,28 @@ public class MssqlServer {
 
     public enum Content { ABSENT, NO_ACCESS, EMPTY, SERVICE, FOREIGN }
 
-    /** @param journal из какого журнала загружена база, если это база сервиса */
-    public record Database(Content content, String journal) {
+    /**
+     * @param journal      из какого журнала загружена база, если это база сервиса
+     * @param fullRecovery журнал транзакций растет, пока не сделана его резервная копия
+     */
+    public record Database(Content content, String journal, boolean fullRecovery) {
     }
 
     /** Подбирает способ шифрования: TLS 1.2, а если сервер его не поддерживает - TLS 1.0. */
-    SetupStore.Connection detect(String server, Integer port, String login, String password) {
-        SetupStore.Connection modern = new SetupStore.Connection(server, port, login, password, false, false);
-        SetupStore.Connection old = new SetupStore.Connection(server, port, login, password, true, false);
+    SetupStore.Connection detect(SetupStore.Connection modern) {
+        SetupStore.Connection old = modern.withOldTls();
         SQLException failure = attempt(modern);
         if (failure == null) {
             return modern;
         }
-        if (failure.getErrorCode() == 0) { // ошибка не от сервера: не договорились о шифровании или нет связи
+        if (failure.getErrorCode() == 0 && !WindowsLogin.failedLocally(failure)) { // ошибка не от сервера: не договорились о шифровании или нет связи
             SQLException second = attempt(old);
             if (second == null) {
                 return old;
             }
             failure = second.getErrorCode() == 0 ? failure : second;
         }
-        throw refused(failure);
+        throw refused(modern, failure);
     }
 
     private static SQLException attempt(SetupStore.Connection connection) {
@@ -69,9 +74,24 @@ public class MssqlServer {
         }
     }
 
-    private static SetupException refused(SQLException e) {
+    static SetupException refused(SetupStore.Connection connection, SQLException e) {
         // Текст ошибки входа содержит имя логина, но не пароль
         log.warn("Cannot connect to MS SQL: error {}, {}", e.getErrorCode(), e.getMessage());
+        if (connection.windows()) {
+            SetupException library = missingLibrary(e);
+            if (library != null) {
+                return library;
+            }
+            if (WindowsLogin.failedLocally(e)) {
+                return new SetupException("windows-failed", e.getMessage());
+            }
+            if (LOGIN_REFUSED.contains(e.getErrorCode()) || e.getErrorCode() == WINDOWS_LOGIN_ONLY) {
+                String account = WindowsLogin.refusedAccount(e.getMessage());
+                return new SetupException(e.getErrorCode() == WINDOWS_LOGIN_ONLY ? "windows-untrusted" : "windows-login-refused",
+                        account, quoted(account));
+            }
+            return new SetupException("server-unreachable");
+        }
         if (e.getErrorCode() == WINDOWS_LOGIN_ONLY) {
             return new SetupException("windows-only");
         }
@@ -81,8 +101,10 @@ public class MssqlServer {
 
     static Connection connect(SetupStore.Connection connection, String database) throws SQLException {
         Properties properties = new Properties();
-        properties.setProperty("user", connection.login());
-        properties.setProperty("password", connection.password());
+        if (!connection.windows()) {
+            properties.setProperty("user", connection.login());
+            properties.setProperty("password", connection.password());
+        }
         properties.setProperty("loginTimeout", String.valueOf(LOGIN_TIMEOUT_SECONDS));
         properties.setProperty("connectRetryCount", "0");
         return DriverManager.getConnection(connection.url(database), properties);
@@ -136,11 +158,12 @@ public class MssqlServer {
 
     Database inspect(SetupStore.Connection service, String database) {
         if (query(service, "SELECT COUNT(*) FROM sys.databases WHERE name = ?", database) == 0) {
-            return new Database(Content.ABSENT, null);
+            return new Database(Content.ABSENT, null, false);
         }
         if (query(service, "SELECT ISNULL(HAS_DBACCESS(?), 0)", database) != 1) {
-            return new Database(Content.NO_ACCESS, null);
+            return new Database(Content.NO_ACCESS, null, false);
         }
+        boolean fullRecovery = query(service, "SELECT COUNT(*) FROM sys.databases WHERE name = ? AND recovery_model <> 3", database) > 0;
         try (Connection connection = connect(service, database); Statement stmt = connection.createStatement()) {
             Set<String> tables = new HashSet<>();
             try (ResultSet rs = stmt.executeQuery("SELECT name FROM sys.objects WHERE is_ms_shipped = 0 "
@@ -150,10 +173,10 @@ public class MssqlServer {
                 }
             }
             if (tables.isEmpty()) {
-                return new Database(Content.EMPTY, null);
+                return new Database(Content.EMPTY, null, fullRecovery);
             }
             if (!tables.containsAll(Set.of("eventlogsync", "settings", "severitylevels", "eventnames"))) {
-                return new Database(Content.FOREIGN, null);
+                return new Database(Content.FOREIGN, null, fullRecovery);
             }
             boolean known = tables.contains("syncstate") // в старых базах колонки может не быть
                     && count(connection, "SELECT ISNULL(COL_LENGTH('SyncState', 'source_path'), 0)") > 0;
@@ -163,9 +186,9 @@ public class MssqlServer {
                     journal = rs.next() ? rs.getString(1) : null;
                 }
             }
-            return new Database(Content.SERVICE, journal);
+            return new Database(Content.SERVICE, journal, fullRecovery);
         } catch (SQLException e) {
-            throw failed(e);
+            throw failed(service, database, e);
         }
     }
 
@@ -174,7 +197,7 @@ public class MssqlServer {
             execute(connection, "DECLARE @sql NVARCHAR(MAX) = N'CREATE DATABASE ' + QUOTENAME(?); EXEC (@sql)", database);
         } catch (SQLException e) {
             if (e.getErrorCode() == NO_PERMISSION) {
-                throw new SetupException("no-create-right", service.login());
+                throw new SetupException("no-create-right", account(service));
             }
             throw e.getErrorCode() == DATABASE_EXISTS ? new SetupException("database-taken", database) : failed(e);
         }
@@ -219,8 +242,49 @@ public class MssqlServer {
         }
     }
 
+    /** Нет прав в базе: администратору показывается готовая команда. */
+    static SetupException failed(SetupStore.Connection service, String database, SQLException e) {
+        return service.windows() && DATABASE_REFUSED.contains(e.getErrorCode()) ? noAccess(service, database) : failed(e);
+    }
+
+    static SetupException noAccess(SetupStore.Connection service, String database) {
+        return service.windows() ? noAccess(account(service), database) : new SetupException("database-taken", database);
+    }
+
+    static SetupException noAccess(String account, String database) {
+        String user = quoted(account);
+        return new SetupException("windows-no-access", account, database, "USE " + quoted(database) + "; CREATE USER " + user
+                + " FOR LOGIN " + user + "; ALTER ROLE db_owner ADD MEMBER " + user + ";");
+    }
+
+    /** Имя, под которым сервис видит сам MS SQL. */
+    private static String account(SetupStore.Connection service) {
+        if (!service.windows()) {
+            return service.login();
+        }
+        try (Connection connection = connect(service, MASTER); Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT SUSER_SNAME()")) {
+            return rs.next() && rs.getString(1) != null ? rs.getString(1) : service.account();
+        } catch (SQLException e) {
+            return service.account();
+        }
+    }
+
+    static String quoted(String name) {
+        return "[" + name.replace("]", "]]") + "]";
+    }
+
+    private static SetupException missingLibrary(SQLException e) {
+        String library = WindowsLogin.missingLibrary(e);
+        return library == null ? null : new SetupException("windows-library", library, System.getProperty("java.library.path"));
+    }
+
     static SetupException failed(SQLException e) {
         log.error("MS SQL error {} during the setup: {}", e.getErrorCode(), e.getMessage());
+        SetupException library = missingLibrary(e);
+        if (library != null) {
+            return library;
+        }
         return e.getErrorCode() == 0 ? new SetupException("server-unreachable") : new SetupException("sql", e.getMessage());
     }
 

@@ -21,6 +21,7 @@ app:
     url: "jdbc:sqlserver://${MSSQL_HOST:10.10.10.10}:${MSSQL_PORT:1433};databaseName=${MSSQL_DB:Logs1C};encrypt=false;trustServerCertificate=true;sslProtocol=TLSv1;"
     username: ${MSSQL_USER:} # нужны, если базы заданы здесь или в SQLITE_PATH
     password: ${MSSQL_PASS:}
+    windows-auth: ${MSSQL_WINDOWS_AUTH:false} # true - входить под учетной записью Windows, от имени которой работает сервис
   migration:
     batch-size: ${BATCH_SIZE:1000}
     interval-ms: ${INTERVAL_MS:60000}

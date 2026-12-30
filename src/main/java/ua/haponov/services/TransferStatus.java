@@ -6,6 +6,7 @@ import org.sqlite.SQLiteException;
 import ua.haponov.bases.BaseContext;
 import ua.haponov.bases.BaseRemoved;
 import ua.haponov.bases.JournalPath;
+import ua.haponov.bases.WindowsLogin;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -120,6 +121,9 @@ public class TransferStatus {
     private static String code(String journal, Exception cause, Integer sqlError) {
         if (cause instanceof JournalChangedException) {
             return "journal-changed";
+        }
+        if (WindowsLogin.missingLibrary(cause) != null) {
+            return "mssql-windows-library";
         }
         if (sqlError != null) {
             return sqlError == 0 ? "mssql-unavailable" : DATABASE_FULL.contains(sqlError) ? "mssql-full" : "mssql-error";

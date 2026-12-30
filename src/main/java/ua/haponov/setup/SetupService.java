@@ -18,6 +18,7 @@ import ua.haponov.bases.SetupStore.Base;
 import ua.haponov.bases.SetupStore.Options;
 import ua.haponov.bases.SetupStore.Pending;
 import ua.haponov.bases.SetupStore.State;
+import ua.haponov.bases.WindowsLogin;
 import ua.haponov.services.InvalidSettingException;
 import ua.haponov.services.SettingsService;
 
@@ -92,6 +93,17 @@ public class SetupService {
         log.info("MS SQL is connected: {}.", connection);
     }
 
+    /** Пароля нет: MS SQL узнает учетную запись Windows, под которой работает сервис. */
+    public synchronized void connectWithWindowsAccount(String server, String port) {
+        checkCanConnect();
+        check(WindowsLogin.isAvailable(), "windows-not-supported");
+        check(server.matches(SERVER), "server-name");
+        SetupStore.Connection connection = mssql.detect(SetupStore.Connection.windows(server, port(server, port)));
+        check(!mssql.isAdministrator(connection), "windows-is-admin", connection.account());
+        save(store.state().withConnection(connection.asReady()));
+        log.info("MS SQL is connected: {}.", connection);
+    }
+
     /** Другой сервер можно выбрать, пока баз нет. Созданный логин остается на прежнем сервере. */
     public synchronized void forgetConnection() {
         checkEditable();
@@ -102,7 +114,7 @@ public class SetupService {
     private SetupStore.Connection open(String server, String port, String login, String password) {
         check(server.matches(SERVER), "server-name");
         check(!login.isEmpty() && !password.isEmpty(), "login-required");
-        return mssql.detect(server, port(server, port), login, password);
+        return mssql.detect(new SetupStore.Connection(server, port(server, port), login, password, false, false));
     }
 
     /** У именованного экземпляра порт сообщает сам сервер, если его не указали. */
@@ -130,7 +142,8 @@ public class SetupService {
 
         MssqlServer.Database database = mssql.inspect(store.state().connection(), base.database());
         switch (database.content()) {
-            case NO_ACCESS, FOREIGN -> throw new SetupException("database-taken", base.database());
+            case NO_ACCESS -> throw MssqlServer.noAccess(store.state().connection(), base.database());
+            case FOREIGN -> throw new SetupException("database-taken", base.database());
             case EMPTY, SERVICE -> {
                 if (!base.database().equalsIgnoreCase(confirmed)) {
                     return database;
@@ -151,6 +164,9 @@ public class SetupService {
         checkUnique(base);
         JournalInfo.read(base.journal());
         MssqlServer.Content content = mssql.inspect(store.state().connection(), base.database()).content();
+        if (content == MssqlServer.Content.NO_ACCESS && store.state().connection().windows()) {
+            throw MssqlServer.noAccess(store.state().connection(), base.database());
+        }
         check(content == MssqlServer.Content.SERVICE, "database-missing", base.database());
         begin(new Pending(base, null, false));
     }
@@ -227,11 +243,11 @@ public class SetupService {
                 settings.setSetting("cleanup_enabled", String.valueOf(options.keepDays() != null));
             }
         } catch (SQLException e) {
-            throw MssqlServer.failed(e);
+            throw MssqlServer.failed(service, database, e);
         } catch (DataAccessException e) {
             Throwable cause = NestedExceptionUtils.getMostSpecificCause(e);
             if (cause instanceof SQLException sql) {
-                throw MssqlServer.failed(sql);
+                throw MssqlServer.failed(service, database, sql);
             }
             log.error("Cannot prepare the database", e);
             throw new SetupException("sql", cause.getMessage());

@@ -16,15 +16,15 @@ class InfoBasesTest {
 
     @Test
     void singleBaseIsConfiguredAsBefore() {
-        InfoBases bases = new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "", "u", "p", STORE);
+        InfoBases bases = new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "", "u", "p", false, STORE);
         assertThat(bases.all()).containsExactly(new InfoBase("main", "main", "/j/1Cv8.lgd", URL));
-        assertThatThrownBy(() -> new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "", "", "", STORE))
+        assertThatThrownBy(() -> new InfoBases(new BasesProperties(null), "/j/1Cv8.lgd", URL, "", "", "", false, STORE))
                 .hasMessageContaining("MSSQL_USER");
     }
 
     @Test
     void withoutSettingsTheListIsEmpty() {
-        InfoBases bases = new InfoBases(new BasesProperties(null), "", URL, "", "", "", STORE);
+        InfoBases bases = new InfoBases(new BasesProperties(null), "", URL, "", "", "", false, STORE);
         assertThat(bases.all()).isEmpty();
         assertThat(bases.isFromSettings()).isFalse();
     }
@@ -64,6 +64,6 @@ class InfoBasesTest {
     }
 
     private static InfoBases create(Base... bases) {
-        return new InfoBases(new BasesProperties(List.of(bases)), "", URL, "", "u", "p", STORE);
+        return new InfoBases(new BasesProperties(List.of(bases)), "", URL, "", "u", "p", false, STORE);
     }
 }

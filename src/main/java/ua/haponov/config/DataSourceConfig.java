@@ -61,6 +61,7 @@ public class DataSourceConfig {
             target.setPoolName(id);
             target.setDriverClassName("com.microsoft.sqlserver.jdbc.SQLServerDriver");
             target.setJdbcUrl(base.mssqlUrl());
+            // null при входе под учетной записью Windows: тогда драйвер не получает ни имени, ни пароля
             target.setUsername(bases.username());
             target.setPassword(bases.password());
             target.setMinimumIdle(1);

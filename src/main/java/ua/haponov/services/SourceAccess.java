@@ -1,7 +1,7 @@
 package ua.haponov.services;
 
-import com.sun.security.auth.module.NTSystem;
 import ua.haponov.bases.JournalPath;
+import ua.haponov.bases.WindowsLogin;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -37,7 +37,7 @@ final class SourceAccess {
         try {
             file = JournalPath.of(journalPath).file().toAbsolutePath().normalize();
         } catch (IllegalStateException | InvalidPathException e) {
-            return new Problem("unknown", journalPath, account());
+            return new Problem("unknown", journalPath, WindowsLogin.account());
         }
         Path folder = file.getParent();
         try {
@@ -46,14 +46,14 @@ final class SourceAccess {
             if (!fileDenied && !folderDenied) {
                 return null;
             }
-            return new Problem(fileDenied && folderDenied ? "both" : fileDenied ? "file" : "folder", folder.toString(), account());
+            return new Problem(fileDenied && folderDenied ? "both" : fileDenied ? "file" : "folder", folder.toString(), WindowsLogin.account());
         } catch (IOException e) {
-            return new Problem("unknown", folder.toString(), account());
+            return new Problem("unknown", folder.toString(), WindowsLogin.account());
         }
     }
 
     private static boolean isFileWritable(Path file) throws IOException {
-        if (!isWindows()) {
+        if (!WindowsLogin.isAvailable()) {
             Files.getLastModifiedTime(file); // нет файла - это не нехватка прав
             // Открывать файл нельзя: в POSIX его закрытие сняло бы блокировки, которые в этом процессе держит SQLite
             return Files.isWritable(file);
@@ -75,24 +75,5 @@ final class SourceAccess {
         } catch (AccessDeniedException e) {
             return false;
         }
-    }
-
-    private static boolean isWindows() {
-        return System.getProperty("os.name").startsWith("Windows");
-    }
-
-    /** У службы Windows имя вида NT SERVICE\имя, в user.name домена нет. */
-    static String account() {
-        if (isWindows()) {
-            try {
-                NTSystem user = new NTSystem();
-                if (user.getName() != null) {
-                    return user.getDomain() == null ? user.getName() : user.getDomain() + "\\" + user.getName();
-                }
-            } catch (LinkageError | RuntimeException e) {
-                // остается имя без домена
-            }
-        }
-        return System.getProperty("user.name");
     }
 }

@@ -77,14 +77,22 @@
         <p class="form-block" th:text="#{setup.connect.help}"></p>
         <div class="alert alert-warning form-block" th:if="${!passwordSafe}" th:text="#{setup.error.password-over-http}"></div>
         <form class="form-block" th:action="@{/setup/connection}" method="post" autocomplete="off">
-            <fieldset th:disabled="${!passwordSafe}">
+            <fieldset th:disabled="${!passwordSafe and windowsAccount == null}"
+                      th:with="windows=${windowsAccount != null and (connectionForm.mode == 'windows' or !passwordSafe)}">
                 <div class="form-check">
-                    <input class="form-check-input" type="radio" name="mode" value="admin" id="modeAdmin" th:checked="${connectionForm.mode != 'ready'}">
+                    <input class="form-check-input" type="radio" name="mode" value="admin" id="modeAdmin" th:disabled="${!passwordSafe}"
+                           th:checked="${!windows and connectionForm.mode != 'ready'}">
                     <label class="form-check-label" for="modeAdmin" th:text="#{setup.connect.admin}"></label>
                 </div>
-                <div class="form-check mb-3">
-                    <input class="form-check-input" type="radio" name="mode" value="ready" id="modeReady" th:checked="${connectionForm.mode == 'ready'}">
+                <div class="form-check" th:classappend="${windowsAccount == null} ? 'mb-3' : ''">
+                    <input class="form-check-input" type="radio" name="mode" value="ready" id="modeReady" th:disabled="${!passwordSafe}"
+                           th:checked="${!windows and connectionForm.mode == 'ready'}">
                     <label class="form-check-label" for="modeReady" th:text="#{setup.connect.ready}"></label>
+                </div>
+                <div class="form-check mb-3" th:if="${windowsAccount != null}">
+                    <input class="form-check-input" type="radio" name="mode" value="windows" id="modeWindows" th:checked="${windows}">
+                    <label class="form-check-label" for="modeWindows" th:text="#{setup.connect.windows}"></label>
+                    <div class="form-text" id="windowsHelp" th:text="#{setup.connect.windows.help(${windowsAccount})}"></div>
                 </div>
                 <div class="row g-3">
                     <div class="col-sm-8">
@@ -96,15 +104,15 @@
                         <label class="form-label" for="port" th:text="#{setup.port}"></label>
                         <input class="form-control" id="port" name="port" inputmode="numeric" placeholder="1433" th:value="${connectionForm.port}">
                     </div>
-                    <div class="col-sm-6">
+                    <div class="col-sm-6" data-modes="admin ready">
                         <label class="form-label" for="login" th:text="#{setup.login}"></label>
                         <input class="form-control" id="login" name="login" required th:value="${connectionForm.login}">
                     </div>
-                    <div class="col-sm-6">
+                    <div class="col-sm-6" data-modes="admin ready">
                         <label class="form-label" for="password" th:text="#{setup.password}"></label>
                         <input class="form-control" id="password" name="password" type="password" required autocomplete="off">
                     </div>
-                    <div class="col-12" id="newLoginBlock">
+                    <div class="col-12" data-modes="admin">
                         <label class="form-label" for="newLogin" th:text="#{setup.new-login}"></label>
                         <input class="form-control" id="newLogin" name="newLogin" th:value="${connectionForm.newLogin}">
                         <div class="form-text" th:text="#{setup.new-login.help}"></div>
@@ -160,6 +168,7 @@
                 <div class="alert alert-warning" th:if="${existing != null}">
                     <p class="mb-1" th:text="${#messages.msg('setup.existing.' + existing.content, form.database)}"></p>
                     <p class="mb-1 path" th:if="${existing.journal != null}" th:text="#{setup.existing.journal(${existing.journal})}"></p>
+                    <p class="mb-1" th:if="${existing.fullRecovery}" th:text="#{setup.existing.full-recovery}"></p>
                     <div class="form-check">
                         <input class="form-check-input" type="checkbox" name="confirmed" id="confirmed" th:value="${form.database}">
                         <label class="form-check-label" for="confirmed" th:text="#{setup.existing.confirm(${form.database})}"></label>
@@ -250,11 +259,17 @@
     <div class="text-muted small" th:text="|baf-log-to-mssql ${@buildInfo.text()}|"></div>
 </div>
 <script>
-    // Имя нового логина нужно только для первого варианта
-    const ready = document.getElementById('modeReady');
-    if (ready) {
-        const update = () => document.getElementById('newLoginBlock').hidden = ready.checked;
-        document.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', update));
+    // Для каждого способа входа видны только его поля. Скрытое поле отключается: иначе required не даст отправить форму
+    const modes = document.querySelectorAll('input[name=mode]');
+    if (modes.length) {
+        const update = () => {
+            const mode = document.querySelector('input[name=mode]:checked').value;
+            document.querySelectorAll('[data-modes]').forEach(block => {
+                block.hidden = !block.dataset.modes.split(' ').includes(mode);
+                block.querySelector('input').disabled = block.hidden;
+            });
+        };
+        modes.forEach(input => input.addEventListener('change', update));
         update();
     }
 </script>
