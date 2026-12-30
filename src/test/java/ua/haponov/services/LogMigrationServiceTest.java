@@ -424,23 +424,67 @@ class LogMigrationServiceTest extends MssqlTestBase {
     }
 
     @Test
-    void firstDeletionRebuildsTheFileAndLogsIt(CapturedOutput output) {
+    void deletedSpaceIsReusedWithoutRebuildingTheFile() throws Exception {
         setting("cleanup_sqlite_enabled", "true");
-        events(1, 7, 0);
-        try {
-            assertThat(dir.toFile().setWritable(false)).isTrue();
-            migration.run();
-            migration.run();
-        } finally {
-            dir.toFile().setWritable(true);
+        largeEvents(1, 300);
+        long size = Files.size(file);
+        migration.run();
+        assertThat(journalIds()).isEmpty();
+        assertThat(journal.queryForObject("PRAGMA auto_vacuum", Integer.class)).isZero();
+        assertThat(Files.size(file)).isEqualTo(size);
+        assertThat(journal.queryForObject("PRAGMA freelist_count", Integer.class)).isGreaterThan(200);
+
+        largeEvents(301, 590);
+        assertThat(Files.size(file)).isEqualTo(size);
+        migration.run();
+        assertThat(rowIds()).hasSize(590);
+        assertThat(journalIds()).isEmpty();
+        assertThat(journal.queryForList("PRAGMA integrity_check", String.class)).containsExactly("ok");
+    }
+
+    /** Такие файлы оставила версия 1.1.0. */
+    @Test
+    void fileInIncrementalModeStillShrinks() throws Exception {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + file); Statement stmt = conn.createStatement()) {
+            stmt.execute("PRAGMA auto_vacuum = INCREMENTAL");
+            stmt.execute("VACUUM");
         }
-        assertThat(output.getAll().split("stopped after", -1)).hasSize(2);
-        assertThat(journalIds()).hasSize(7);
+        setting("cleanup_sqlite_enabled", "true");
+        largeEvents(1, 300);
+        long size = Files.size(file);
         migration.run();
         assertThat(journalIds()).isEmpty();
         assertThat(journal.queryForObject("PRAGMA auto_vacuum", Integer.class)).isEqualTo(2);
-        assertThat(output.getAll().split("Rebuilding the SQLite journal", -1)).hasSize(2);
-        assertThat(output).containsPattern("is rebuilt in \\d+ ms: \\d+ bytes before, \\d+ bytes after");
+        assertThat(Files.size(file)).isLessThan(size); // драйвер возвращает системе по странице за удаление
+    }
+
+    /** Копия файлов посреди удаления - то же, что остается на диске после сбоя службы. */
+    @Test
+    void interruptedDeletionLosesNothing() throws Exception {
+        largeEvents(1, 300);
+        Path copy = Files.createDirectory(dir.resolve("crash")).resolve("1Cv8.lgd");
+        Path hot = copy.resolveSibling("1Cv8.lgd-journal");
+        byte[] before = Files.readAllBytes(file);
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + file); Statement stmt = conn.createStatement()) {
+            stmt.execute("PRAGMA cache_size = 5"); // измененные страницы попадают в файл до конца транзакции
+            conn.setAutoCommit(false);
+            stmt.executeUpdate("DELETE FROM EventLog WHERE rowID <= 250");
+            Files.copy(file, copy);
+            Files.copy(file.resolveSibling("1Cv8.lgd-journal"), hot);
+            conn.rollback();
+        }
+        assertThat(Files.readAllBytes(copy)).isNotEqualTo(before);
+
+        assertThat(SourceLog.deleteRange(copy.toString(), 1, 10, Long.MAX_VALUE, null)).isEqualTo(10);
+        assertThat(hot).doesNotExist();
+        JdbcTemplate restored = new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:" + copy));
+        assertThat(restored.queryForObject("SELECT COUNT(*) FROM EventLog", Integer.class)).isEqualTo(290);
+        assertThat(restored.queryForList("PRAGMA integrity_check", String.class)).containsExactly("ok");
+    }
+
+    private void largeEvents(int from, int to) {
+        events(from, to, from);
+        journal.update("UPDATE EventLog SET comment = ? WHERE rowID >= ?", "x".repeat(3500), from);
     }
 
     @Test

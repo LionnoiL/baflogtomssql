@@ -1,11 +1,8 @@
 package ua.haponov.services;
 
-import lombok.extern.slf4j.Slf4j;
-import org.slf4j.event.Level;
 import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteOpenMode;
 
-import java.io.File;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -16,13 +13,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Журнал регистрации 1С (SQLite, .lgd). Чтение идет через соединение "только чтение",
  * файл меняет единственный метод - {@link #deleteRange}.
  */
-@Slf4j
 final class SourceLog implements JournalCodes, AutoCloseable {
 
     record Row(long rowId, long date, int userCode, int eventCode, int computerCode, int appCode,
@@ -41,9 +36,6 @@ final class SourceLog implements JournalCodes, AutoCloseable {
                    comment, dataPresentation, data, transactionDate, transactionID, session
             FROM EventLog
             """;
-
-    /** Журналы, о начале перестройки которых уже записано в лог, но закончить ее пока не удалось. */
-    private static final Set<String> REBUILDING = ConcurrentHashMap.newKeySet();
 
     private final Connection conn;
     private final Map<Integer, Set<String>> eventNames = new HashMap<>();
@@ -188,15 +180,6 @@ final class SourceLog implements JournalCodes, AutoCloseable {
         try (Connection conn = config.createConnection("jdbc:sqlite:" + path);
              Statement stmt = conn.createStatement()) {
 
-            int autoVacuum;
-            try (ResultSet rs = stmt.executeQuery("PRAGMA auto_vacuum")) {
-                autoVacuum = rs.next() ? rs.getInt(1) : 0;
-            }
-            if (autoVacuum != 2) { // 2 = INCREMENTAL
-                stmt.execute("PRAGMA auto_vacuum = INCREMENTAL");
-                vacuum(stmt, path);
-            }
-
             int deleted;
             try (PreparedStatement delete = conn.prepareStatement(
                     "DELETE FROM EventLog WHERE rowID >= ? AND rowID <= ? AND date <= ?"
@@ -206,31 +189,20 @@ final class SourceLog implements JournalCodes, AutoCloseable {
                 delete.setLong(3, maxTicks);
                 deleted = delete.executeUpdate();
             }
-            stmt.execute("PRAGMA incremental_vacuum(100)");
+            if (isIncrementalVacuum(stmt)) {
+                stmt.execute("PRAGMA incremental_vacuum(100)");
+            }
             return deleted;
         }
     }
 
     /**
-     * Перестраивает весь файл: иначе режим auto_vacuum не меняется. Пока это идет, 1С не может ни писать в журнал, ни
-     * читать его. После сбоя посередине SQLite вернет прежнее содержимое при следующем открытии файла для записи.
+     * Этот режим включала версия 1.1.0. Сам сервис его больше не меняет: для этого нужен VACUUM, а он перестраивает весь
+     * файл и все это время не дает 1С ни писать в журнал, ни читать его. Без него место занимают новые записи.
      */
-    private static void vacuum(Statement stmt, String path) throws SQLException {
-        File file = new File(path);
-        long before = file.length();
-        long start = System.nanoTime();
-        boolean first = REBUILDING.add(path); // неудачная попытка повторяется каждый цикл, в лог она нужна один раз
-        log.atLevel(first ? Level.INFO : Level.DEBUG).log("Rebuilding the SQLite journal '{}' before the first deletion (VACUUM): {} bytes. "
-                + "1C cannot use the journal until this is finished.", path, before);
-        try {
-            stmt.execute("VACUUM");
-        } catch (SQLException e) {
-            log.atLevel(first ? Level.INFO : Level.DEBUG).log("Rebuilding of the SQLite journal '{}' stopped after {} ms, the journal is not changed.",
-                    path, (System.nanoTime() - start) / 1_000_000);
-            throw e;
+    private static boolean isIncrementalVacuum(Statement stmt) throws SQLException {
+        try (ResultSet rs = stmt.executeQuery("PRAGMA auto_vacuum")) {
+            return rs.next() && rs.getInt(1) == 2;
         }
-        REBUILDING.remove(path);
-        log.info("The SQLite journal '{}' is rebuilt in {} ms: {} bytes before, {} bytes after. INCREMENTAL auto-vacuum mode is on.",
-                path, (System.nanoTime() - start) / 1_000_000, before, file.length());
     }
 }
