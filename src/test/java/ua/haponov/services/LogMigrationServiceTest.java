@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import ua.haponov.MssqlTestBase;
+import ua.haponov.bases.WindowsLogin;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -516,7 +517,7 @@ class LogMigrationServiceTest extends MssqlTestBase {
             assertThat(SourceAccess.check(file.toString()).code()).isEqualTo("both");
             file.toFile().setWritable(true);
             assertThat(SourceAccess.check(file.toString()))
-                    .isEqualTo(new SourceAccess.Problem("folder", dir.toString(), System.getProperty("user.name")));
+                    .isEqualTo(new SourceAccess.Problem("folder", dir.toString(), WindowsLogin.account()));
         } finally {
             dir.toFile().setWritable(true);
             file.toFile().setWritable(true);

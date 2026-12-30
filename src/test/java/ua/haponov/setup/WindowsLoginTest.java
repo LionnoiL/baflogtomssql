@@ -56,7 +56,7 @@ class WindowsLoginTest {
         assertThat(WINDOWS.url("Logs")).isEqualTo("jdbc:sqlserver://srv\\SQL;databaseName=Logs;trustServerCertificate=true;"
                 + "encrypt=true;sslProtocol=TLSv1.2;integratedSecurity=true;");
         assertThat(WINDOWS.withOldTls().asReady().url("Logs")).endsWith("encrypt=false;sslProtocol=TLSv1;integratedSecurity=true;");
-        assertThat(WINDOWS.toString()).isEqualTo(System.getProperty("user.name") + "@srv\\SQL");
+        assertThat(WINDOWS.toString()).isEqualTo(WindowsLogin.account() + "@srv\\SQL");
         assertThat(new SetupStore.Connection("srv", 1433, "u", "p", false, true).url("Logs"))
                 .isEqualTo("jdbc:sqlserver://srv:1433;databaseName=Logs;trustServerCertificate=true;encrypt=true;sslProtocol=TLSv1.2;");
     }
@@ -132,7 +132,7 @@ class WindowsLoginTest {
         assertThat(text(18456, "Login failed for user 'DOMAIN\\HOST$'. ClientConnectionId:1"))
                 .contains("DOMAIN\\HOST$", "CREATE LOGIN [DOMAIN\\HOST$] FROM WINDOWS;", "ALTER ROLE db_owner ADD MEMBER [DOMAIN\\HOST$];");
         assertThat(text(18456, "Login failed for user 'NT AUTHORITY\\ANONYMOUS LOGON'."))
-                .doesNotContain("ANONYMOUS").contains("[" + System.getProperty("user.name") + "]");
+                .doesNotContain("ANONYMOUS").contains("[" + WindowsLogin.account() + "]");
         assertThat(text(18452, "Login failed. The login is from an untrusted domain.")).contains("не доверяет");
         assertThat(text(0, "The TCP/IP connection to the host has failed.")).contains("Не удалось связаться");
 

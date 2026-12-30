@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import ua.haponov.Main;
 import ua.haponov.MssqlTestBase;
+import ua.haponov.bases.WindowsLogin;
 import ua.haponov.bases.BaseContext;
 import ua.haponov.bases.BasesHealth;
 import ua.haponov.bases.InfoBase;
@@ -63,7 +64,7 @@ class SourceDeletionTest extends MssqlTestBase {
             }
             assertThatThrownBy(() -> enable("a")).isInstanceOf(InvalidSettingException.class)
                     .hasMessageContaining("Удаление не включено").hasMessageContaining(folder.toString())
-                    .hasMessageContaining(System.getProperty("user.name"));
+                    .hasMessageContaining(WindowsLogin.account());
             assertThatThrownBy(() -> enable("text")).isInstanceOf(InvalidSettingException.class).hasMessageContaining("текстовый журнал");
             assertThat(settings("a")).isZero();
             assertThat(settings("text")).isZero();

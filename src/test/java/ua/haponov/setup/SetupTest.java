@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import ua.haponov.Main;
 import ua.haponov.MssqlTestBase;
+import ua.haponov.bases.WindowsLogin;
 
 import java.io.IOException;
 import java.net.CookieManager;
@@ -188,7 +189,7 @@ class SetupTest extends MssqlTestBase {
         String os = System.getProperty("os.name");
         System.setProperty("os.name", "Windows Server 2022");
         try {
-            assertThat(get("/setup").body()).contains("modeWindows", "Зараз це " + System.getProperty("user.name")).doesNotContain("??");
+            assertThat(get("/setup").body()).contains("modeWindows", "Зараз це " + WindowsLogin.account()).doesNotContain("??");
             // Пароля нет, поэтому незашифрованное соединение не мешает
             assertThat(alert(send("/setup/connection", form, "X-Forwarded-For", "10.0.0.5").body()))
                     .contains("mssql-jdbc_auth-13.2.1", ".dll", "-Djava.library.path");
